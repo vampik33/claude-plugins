@@ -5,6 +5,15 @@ All notable changes to the Telegram Notifier plugin will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] - 2026-12-01
+
+### Added
+- `ai_summary: true` adds a 2–3 sentence summary of the session, written by Claude Haiku, at the top of the Stop notification. The new `hooks/scripts/ai-summary.sh` streams the transcript through one `jq` pass that keeps the last 30,000 characters of your prompts and Claude's text replies (each cut to 2,000; no tool inputs, tool results, thinking, meta, subagent or compaction messages), and pipes them on stdin to `claude -p --model haiku` run from `/` with no tools, no MCP servers and no saved session. The answer is trimmed, cut to 500 characters and HTML-escaped. It runs only under `timeout`/`gtimeout`: 30 s in the background job, whose `curl` deadline moves by the time it took, and what is left until 5 s after the hook started in debug mode; on failure, timeout or without `claude`, the notification goes without it. Off by default: it sends a paraphrase of the conversation to Telegram
+- The hooks exit at once when `TELEGRAM_NOTIFIER_NESTED` is set, which `ai-summary.sh` sets for its `claude` session, so that session sends no notification and starts no summary of its own
+
+### Changed
+- The Stop summary counts edited and created files exactly ("Edited 14 files") instead of stopping at "6+", and counts distinct paths instead of distinct names: two `mod.rs` in different directories are two files (listed twice when names are shown)
+
 ## [1.9.18] - 2026-11-26
 
 ### Security

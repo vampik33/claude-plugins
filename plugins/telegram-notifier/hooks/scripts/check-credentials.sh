@@ -5,6 +5,10 @@
 { set +x; } >/dev/null 2>&1
 set -euo pipefail
 
+# Inside the claude session ai-summary.sh starts (it sets TELEGRAM_NOTIFIER_NESTED),
+# do nothing
+[[ -z "${TELEGRAM_NOTIFIER_NESTED:-}" ]] || exit 0
+
 # Check if Telegram credentials are set (opt-in based on config file)
 # Runs on SessionStart to validate environment
 # Only blocks if telegram-notifier.local.md exists with enabled: true

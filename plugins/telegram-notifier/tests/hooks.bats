@@ -2,7 +2,7 @@
 
 # End-to-end tests for hook entrypoints:
 # check-credentials.sh, update-activity.sh, session-notification.sh,
-# send-telegram.sh, summarize-transcript.sh
+# send-telegram.sh, summarize-transcript.sh, ai-summary.sh
 
 bats_require_minimum_version 1.5.0
 
@@ -1472,22 +1472,60 @@ many_calls() {
       | {type: "tool_use", name: $tool, input: {file_path: "/w/f\(.)", content: "x"}}]}}'
 }
 
-@test "summarize-transcript: counts up to 5 files exactly, more as 6+" {
-  local t="$BATS_TEST_TMPDIR/many.jsonl"
-  many_calls Edit 7 > "$t"
-  run bash "$SCRIPTS/summarize-transcript.sh" "$t"
-  [ "$status" -eq 0 ]
-  [ "$output" = "• Edited 6+ files" ]
+@test "summarize-transcript: counts files exactly, past any cap" {
+  local t="$BATS_TEST_TMPDIR/many.jsonl" n
+  for n in 4 5 6 7 50 1000; do
+    many_calls Edit "$n" > "$t"
+    run bash "$SCRIPTS/summarize-transcript.sh" "$t"
+    [ "$status" -eq 0 ]
+    [ "$output" = "• Edited $n files" ] || { echo "$n -> $output"; false; }
+  done
 
-  many_calls Edit 5 > "$t"
+  many_calls Write 3 > "$t"
   run bash "$SCRIPTS/summarize-transcript.sh" "$t"
   [ "$status" -eq 0 ]
-  [ "$output" = "• Edited 5 files" ]
+  [ "$output" = "• Created 3 files" ]
 
   many_calls Write 7 > "$t"
   run bash "$SCRIPTS/summarize-transcript.sh" "$t"
   [ "$status" -eq 0 ]
-  [ "$output" = "• Created 6+ files" ]
+  [ "$output" = "• Created 7 files" ]
+}
+
+@test "summarize-transcript: names up to 3 edited and 2 created files" {
+  local t="$BATS_TEST_TMPDIR/few.jsonl"
+  { many_calls Edit 3; many_calls Write 2; } > "$t"
+  run bash "$SCRIPTS/summarize-transcript.sh" "$t"
+  [ "$status" -eq 0 ]
+  [ "$output" = $'• Edited: f1, f2, f3\n• Created: f1, f2' ]
+}
+
+@test "summarize-transcript: counts distinct paths, not distinct names" {
+  local t="$BATS_TEST_TMPDIR/paths.jsonl"
+  # the same path edited three times is one file; mod.rs in two directories is two
+  jq -cn '{type: "assistant", message: {content: [
+    "/w/a/mod.rs", "/w/b/mod.rs", "/w/a/mod.rs", "/w/a/mod.rs"
+    | {type: "tool_use", name: "Edit", input: {file_path: .}}]}}' > "$t"
+  run bash "$SCRIPTS/summarize-transcript.sh" "$t"
+  [ "$status" -eq 0 ]
+  [ "$output" = "• Edited: mod.rs, mod.rs" ]
+
+  jq -cn '{type: "assistant", message: {content: [
+    "/w/a/x.rs", "/w/b/x.rs", "/w/c/x.rs", "/w/d/x.rs", "/w/d/x.rs"
+    | {type: "tool_use", name: "Edit", input: {file_path: .}}]}}' > "$t"
+  run bash "$SCRIPTS/summarize-transcript.sh" "$t"
+  [ "$status" -eq 0 ]
+  [ "$output" = "• Edited 4 files" ]
+}
+
+@test "summarize-transcript: a file created and then edited shows in both lines" {
+  local t="$BATS_TEST_TMPDIR/both.jsonl"
+  jq -cn '{type: "assistant", message: {content: [
+    {type: "tool_use", name: "Write", input: {file_path: "/w/new.rs", content: "x"}},
+    {type: "tool_use", name: "Edit", input: {file_path: "/w/new.rs"}}]}}' > "$t"
+  run bash "$SCRIPTS/summarize-transcript.sh" "$t"
+  [ "$status" -eq 0 ]
+  [ "$output" = $'• Edited: new.rs\n• Created: new.rs' ]
 }
 
 @test "summarize-transcript: skips a line that isn't JSON" {
@@ -1696,4 +1734,222 @@ run_telegram_steps() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"chat not found"* ]]
   [ ! -e "$dir" ]
+}
+
+# =========================================================
+# ai-summary.sh and the ai_summary setting
+# =========================================================
+
+# Put a claude on PATH that records its arguments, stdin, cwd and
+# TELEGRAM_NOTIFIER_NESTED, sleeps CLAUDE_STUB_SLEEP seconds, prints
+# CLAUDE_STUB_OUTPUT (a fixed summary by default) and exits CLAUDE_STUB_EXIT
+stub_claude() {
+  cat > "$BATS_TEST_TMPDIR/bin/claude" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$@" > "$BATS_TEST_TMPDIR/claude_args"
+printf '%s\n' "${TELEGRAM_NOTIFIER_NESTED:-}" > "$BATS_TEST_TMPDIR/claude_nested"
+pwd > "$BATS_TEST_TMPDIR/claude_pwd"
+cat > "$BATS_TEST_TMPDIR/claude_stdin"
+[[ -z "${CLAUDE_STUB_SLEEP:-}" ]] || sleep "$CLAUDE_STUB_SLEEP"
+printf '%s' "${CLAUDE_STUB_OUTPUT-Fixed the parser bug; all tests pass.}"
+exit "${CLAUDE_STUB_EXIT:-0}"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/claude"
+}
+
+# Print a transcript with one prompt and one text reply, and everything that must
+# stay out of the excerpt: thinking, tool use and results, meta, subagent and
+# compaction messages, a line that isn't JSON
+conversation() {
+  jq -cn '
+    {type: "user", message: {role: "user", content: "Fix the <parser> & ship"}},
+    {type: "assistant", message: {content: [{type: "thinking", thinking: "SECRET-THINKING"}]}},
+    {type: "assistant", message: {content: [{type: "tool_use", name: "Bash", input: {command: "SECRET-COMMAND"}}]}},
+    {type: "user", message: {content: [{type: "tool_result", tool_use_id: "t1", content: [{type: "text", text: "SECRET-RESULT"}]}]}},
+    {type: "user", isMeta: true, message: {content: "SECRET-META"}},
+    {type: "assistant", isSidechain: true, message: {content: [{type: "text", text: "SECRET-SIDECHAIN"}]}},
+    {type: "user", isCompactSummary: true, message: {content: "SECRET-COMPACT"}}'
+  echo 'not json, but it says "assistant" SECRET-BROKEN'
+  jq -cn '{type: "assistant", message: {content: [{type: "text", text: "Fixed it.\n\tAll   tests pass."}]}}'
+}
+
+@test "ai-summary: sends only prompts and text replies, on stdin, to a bare haiku session" {
+  stub_claude
+  local t="$BATS_TEST_TMPDIR/conv.jsonl"
+  conversation > "$t"
+  run bash "$SCRIPTS/ai-summary.sh" "$t"
+  [ "$status" -eq 0 ]
+  [ "$output" = "Fixed the parser bug; all tests pass." ]
+  [ "$(cat "$BATS_TEST_TMPDIR/claude_stdin")" = $'Conversation excerpt:\nUser: Fix the <parser> & ship\nClaude: Fixed it. All tests pass.' ]
+  local args
+  args=$(cat "$BATS_TEST_TMPDIR/claude_args")
+  [[ "$args" == -p$'\n'--model$'\n'haiku$'\n'--tools$'\n'$'\n'--no-session-persistence$'\n'--strict-mcp-config$'\n'--system-prompt$'\n'* ]]
+  [[ "$args" != *"Fix the"* ]]
+  [ "$(cat "$BATS_TEST_TMPDIR/claude_nested")" = "1" ]
+  [ "$(cat "$BATS_TEST_TMPDIR/claude_pwd")" = "/" ]
+}
+
+@test "ai-summary: trims, escapes HTML and cuts to 500 characters" {
+  stub_claude
+  local t="$BATS_TEST_TMPDIR/conv.jsonl"
+  conversation > "$t"
+  CLAUDE_STUB_OUTPUT=$'\n  a<b> & c  \n\n' run bash "$SCRIPTS/ai-summary.sh" "$t"
+  [ "$status" -eq 0 ]
+  [ "$output" = "a&lt;b&gt; &amp; c" ]
+
+  local long
+  long=$(printf 'é%.0s' {1..600})
+  CLAUDE_STUB_OUTPUT="$long" run bash "$SCRIPTS/ai-summary.sh" "$t"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(printf 'é%.0s' {1..499})…" ]
+  [ "$(jq -rn --arg s "$output" '$s | length')" -eq 500 ]
+}
+
+@test "ai-summary: prints nothing when claude fails or says nothing" {
+  stub_claude
+  local t="$BATS_TEST_TMPDIR/conv.jsonl"
+  conversation > "$t"
+  CLAUDE_STUB_EXIT=1 run bash "$SCRIPTS/ai-summary.sh" "$t"
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+  CLAUDE_STUB_OUTPUT="" run bash "$SCRIPTS/ai-summary.sh" "$t"
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+  CLAUDE_STUB_OUTPUT=$' \n\t ' run bash "$SCRIPTS/ai-summary.sh" "$t"
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+}
+
+@test "ai-summary: prints nothing without claude, or without a transcript" {
+  local t="$BATS_TEST_TMPDIR/conv.jsonl"
+  conversation > "$t"
+  PATH="$BATS_TEST_TMPDIR/bin:$(path_without claude)" run bash "$SCRIPTS/ai-summary.sh" "$t"
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+
+  stub_claude
+  run bash "$SCRIPTS/ai-summary.sh" "$BATS_TEST_TMPDIR/missing.jsonl"
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+  run bash "$SCRIPTS/ai-summary.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+  [ ! -e "$BATS_TEST_TMPDIR/claude_args" ]
+}
+
+@test "ai-summary: sends only the last 30,000 characters, each message cut to 2,000" {
+  stub_claude
+  local t="$BATS_TEST_TMPDIR/long.jsonl"
+  jq -cn 'range(1; 101) as $i
+    | {type: "assistant", message: {content: [{type: "text", text: ("m\($i) " + "x" * 5000)}]}}' > "$t"
+  run bash "$SCRIPTS/ai-summary.sh" "$t"
+  [ "$status" -eq 0 ]
+  local stdin="$BATS_TEST_TMPDIR/claude_stdin"
+  # 15 lines of "Claude: " plus 2,000 characters fit, a 16th does not
+  [ "$(wc -l < "$stdin")" -eq 15 ]
+  [ "$(sed 1d "$stdin" | awk '{ print length }' | sort -u)" = "2008" ]
+  [ "$(tail -1 "$stdin" | cut -c1-13)" = "Claude: m100 " ]
+  [ "$(sed -n 2p "$stdin" | cut -c1-12)" = "Claude: m87 " ]
+}
+
+# Enable notifications with no threshold, ai_summary: $2, and start session $1 15 minutes ago
+arm_ai_notification() {
+  printf -- '---\nenabled: true\nsession_threshold_minutes: 0\nai_summary: %s\n---\n' "$2" \
+    > "$HOME/.claude/telegram-notifier.local.md"
+  echo "$(($(date +%s) - 900))" > "/tmp/claude-telegram-notifier-session-$1"
+}
+
+# Print the Stop hook input for session $1 with transcript $2
+stop_input() {
+  jq -cn --arg s "$1" --arg t "$2" '{session_id: $s, cwd: "/tmp", transcript_path: $t}'
+}
+
+@test "session-notification: with ai_summary: true, the summary comes before the counts" {
+  stub_claude
+  local t="$BATS_TEST_TMPDIR/conv.jsonl"
+  { conversation; cat "$FIXTURES/transcript.jsonl"; } > "$t"
+  arm_ai_notification ai-1 true
+  CLAUDE_STUB_OUTPUT="Fixed <it> & shipped." run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-1 "$t")"
+  [ "$status" -eq 0 ]
+  wait_for_send
+  local text
+  text=$(curl_payload | jq -r .text)
+  [[ "$text" == *$'(15m)</b>\n\nFixed &lt;it&gt; &amp; shipped.\n\n• Edited: main.rs'* ]]
+  # curl's deadline moves by the summary's time: it keeps most of its 8 s
+  [ "$(curl_max_time)" -ge 6 ]
+}
+
+@test "session-notification: without ai_summary: true, claude is never run" {
+  stub_claude
+  local value
+  for value in "" false yes; do
+    rm -f "$BATS_TEST_TMPDIR/curl_args"
+    arm_ai_notification ai-2 "$value"
+    run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-2 "$FIXTURES/transcript.jsonl")"
+    [ "$status" -eq 0 ]
+    wait_for_send
+    [[ "$(curl_payload | jq -r .text)" == *"Edited: main.rs"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/claude_args" ] || { echo "ai_summary: $value ran claude"; false; }
+  done
+}
+
+@test "session-notification: a failing summary leaves it out and still sends" {
+  stub_claude
+  arm_ai_notification ai-3 true
+  CLAUDE_STUB_EXIT=1 run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-3 "$FIXTURES/transcript.jsonl")"
+  [ "$status" -eq 0 ]
+  wait_for_send
+  [ -e "$BATS_TEST_TMPDIR/claude_args" ]
+  local text
+  text=$(curl_payload | jq -r .text)
+  [[ "$text" == *$'(15m)</b>\n\n• Edited: main.rs'* ]]
+  [[ "$text" != *"Fixed the parser bug"* ]]
+}
+
+@test "session-notification: debug mode stops a hung summary and sends inside the hook's 10 s" {
+  stub_claude
+  arm_ai_notification ai-4 true
+  local start=$SECONDS
+  TELEGRAM_NOTIFIER_DEBUG=1 CLAUDE_STUB_SLEEP=29.123 run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-4 "$FIXTURES/transcript.jsonl")"
+  [ "$status" -eq 0 ]
+  [ $((SECONDS - start)) -lt 10 ]
+  [ -s "$BATS_TEST_TMPDIR/curl_args" ]
+  local text
+  text=$(curl_payload | jq -r .text)
+  [[ "$text" == *"Edited: main.rs"* ]]
+  [[ "$text" != *"Fixed the parser bug"* ]]
+  [ "$(curl_max_time)" -ge 2 ]
+  # timeout signalled the stub's whole group: no sleep is left behind
+  sleep 1.5
+  ! pgrep -f "sleep 29.123" > /dev/null
+  ! pgrep -f "$BATS_TEST_TMPDIR/bin/claude" > /dev/null
+}
+
+@test "hooks: inside the summary's claude session (TELEGRAM_NOTIFIER_NESTED) every hook does nothing" {
+  arm_ai_notification ai-5 true
+  local session_file="/tmp/claude-telegram-notifier-session-ai-5"
+  unset TELEGRAM_BOT_TOKEN
+  export TELEGRAM_NOTIFIER_NESTED=1
+
+  # without the guard: an error about the missing token
+  run bash "$SCRIPTS/check-credentials.sh" <<< '{"session_id":"ai-5"}'
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+
+  run bash "$SCRIPTS/update-activity.sh" <<< '{"session_id":"ai-6"}'
+  [ "$status" -eq 0 ]
+  [ ! -e "/tmp/claude-telegram-notifier-session-ai-6" ]
+
+  export TELEGRAM_BOT_TOKEN="test-token-123"
+  run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-5 "$FIXTURES/transcript.jsonl")"
+  [ "$status" -eq 0 ]
+  sleep 1
+  [ ! -e "$BATS_TEST_TMPDIR/curl_args" ]
+  [ -e "$session_file" ]
+  rm -f "$session_file"
+
+  # the same calls without it do their work
+  unset TELEGRAM_NOTIFIER_NESTED TELEGRAM_BOT_TOKEN
+  run bash "$SCRIPTS/check-credentials.sh" <<< '{"session_id":"ai-5"}'
+  [ "$output" != "" ]
 }

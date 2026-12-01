@@ -52,6 +52,7 @@ The plugin supports two configuration scopes:
 |-------|------|---------|-------------|
 | `enabled` | boolean | true | Enable plugin (credential validation + auto notifications) |
 | `session_threshold_minutes` | number | 10 | Minimum idle time (since last interaction) to trigger notification |
+| `ai_summary` | boolean | false | Add a 2–3 sentence summary of the session, written by Claude Haiku, to the Stop notification (see the plugin README, "AI summary") |
 
 The markdown body (after `---`) is used as the notification message. Idle time is automatically appended (e.g., "Build completed, ready for review (15m)").
 

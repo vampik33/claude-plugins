@@ -7,7 +7,7 @@ set -euo pipefail
 # the program name of commands), never Claude's answer text or file contents
 #
 # Extraction limits are described above the jq pass; display: up to 3 edited and
-# 2 created file names, otherwise the count ("6+" at the cap), up to 3 program names
+# 2 created file names, otherwise the exact count of distinct paths, up to 3 program names
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/html.sh
@@ -25,15 +25,12 @@ if ! command -v jq &> /dev/null; then
   exit 0
 fi
 
-# Distinct file names kept per category; a count at the cap shows as "6+"
-CAP=6
-
 # Extract tool usage from transcript
 # The transcript is JSONL with assistant messages containing tool_use content blocks.
 # One streaming jq pass keeps only what the summary shows, never whole commands:
-# - "E:"/"W:" the distinct base names of Edit/Write paths, taken in jq so quotes
-#   and backslashes in a name stay literal; at most $CAP per category, each cut to
-#   64 characters
+# - "E:"/"W:" one base name per distinct Edit/Write path (two files of the same
+#   name in different directories give two lines), taken in jq so quotes and
+#   backslashes in a name stay literal, each cut to 64 characters
 # - "B:" the program names of the first 5 Bash commands that have one, from a
 #   command's first line only (never heredoc or continuation lines), the word ending
 #   at a space or one of ; | & < > (a number before < or > is a file descriptor, so
@@ -59,12 +56,11 @@ CAP=6
 RS=$'\x1e'
 TAB=$'\t'
 CR=$'\r'
-TOOLS=$(LC_ALL=C sed -n '/"tool_use"/{s/\\/\\\\/g;s/"/\\"/g;s/'"$TAB"'/\\t/g;s/'"$CR"'/\\r/g;s/^/'"$RS"'"/;s/$/"/;p;}' "$TRANSCRIPT_PATH" | jq -nr --seq --argjson cap "$CAP" '
+TOOLS=$(LC_ALL=C sed -n '/"tool_use"/{s/\\/\\\\/g;s/"/\\"/g;s/'"$TAB"'/\\t/g;s/'"$CR"'/\\r/g;s/^/'"$RS"'"/;s/$/"/;p;}' "$TRANSCRIPT_PATH" | jq -nr --seq '
   def lines: if . == "" then [""] else split("\n") end;
   def base: if test("^/+$") then "/" else sub("/+$"; "") | sub(".*/"; "") end;
   def paths: .input.file_path // empty | tostring | lines[];
-  def names: [paths | base | select(. != "") | .[:64]];
-  def keep($f): if .[$f] or length < $cap then .[$f] = 1 else . end;
+  def files: paths | {p: ., n: (base | .[:64])} | select(.n != "");
   def program: (split("\n")[0] // "")
     | capture("^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=(?:[^ \t\"\u0027\\\\$`();|&<>]|\"(?:[^\"\\\\$`]|\\\\.)*\"|\u0027[^\u0027]*\u0027)*[ \t]+)*(?<w>[^ \t;|&<>]*)(?<fd>[<>]?)")
     | select(.fd == "" or (.w | test("^[0-9]+$") | not)).w # 2>f: a number before < or > is a file descriptor
@@ -82,14 +78,14 @@ TOOLS=$(LC_ALL=C sed -n '/"tool_use"/{s/\\/\\\\/g;s/"/\\"/g;s/'"$TAB"'/\\t/g;s/'
       | .message.content[]? | select(type == "object" and .type == "tool_use")) as $t
     ({e: {}, w: {}, b: [], r: 0};
      . as $s | try (
-       if $t.name == "Edit" then reduce ($t | names[]) as $f (.; .e |= keep($f))
-       elif $t.name == "Write" then reduce ($t | names[]) as $f (.; .w |= keep($f))
+       if $t.name == "Edit" then reduce ($t | files) as $f (.; .e[$f.p] = $f.n)
+       elif $t.name == "Write" then reduce ($t | files) as $f (.; .w[$f.p] = $f.n)
        elif $t.name == "Read" then .r += ([$t | paths] | length)
        elif $t.name == "Bash" and (.b | length) < 5 then
          .b += [$t.input.command // empty | tostring | program]
        else . end
      ) catch $s)
-  | (.e | keys_unsorted[] | "E:" + .), (.w | keys_unsorted[] | "W:" + .),
+  | (.e[] | "E:" + .), (.w[] | "W:" + .),
     (.b[] | "B:" + .), "R:\(.r)"
 ' 2>/dev/null || true)
 
@@ -110,20 +106,19 @@ READ_COUNT=$(tool_entries R)
 # Build summary parts
 SUMMARY_PARTS=()
 
-# Add one file category: its names up to max_names, else its count ("CAP+" at the cap)
+# Add one file category: its names up to max_names, else its count (one line per
+# distinct path, so the same name in two directories is listed and counted twice)
 # Usage: add_files <verb> <max_names> <tag>
 add_files() {
   local files count
-  files=$(tool_entries "$3" | sort -u)
+  files=$(tool_entries "$3" | sort)
   count=$(grep -c . <<< "$files" || true)
   if [[ "$count" -eq 0 ]]; then
     return 0
   elif [[ "$count" -le "$2" ]]; then
     SUMMARY_PARTS+=("$1: $(join_escaped <<< "$files")")
-  elif [[ "$count" -lt "$CAP" ]]; then
-    SUMMARY_PARTS+=("$1 $count files")
   else
-    SUMMARY_PARTS+=("$1 $CAP+ files")
+    SUMMARY_PARTS+=("$1 $count files")
   fi
 }
 

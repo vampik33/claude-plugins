@@ -6,7 +6,9 @@
 set -euo pipefail
 
 # Shared Telegram message sender
-# Usage: send-telegram.sh [max_seconds] < message
+# Usage: send-telegram.sh [--no-link-preview] [max_seconds] < message
+# --no-link-preview sets link_preview_options.is_disabled, so Telegram fetches no
+# URL in the message (the Stop hook's notification; /telegram leaves previews on)
 # The message (HTML) comes on stdin and the payload goes to jq and curl on stdin:
 # an argument tops out at 128 KiB, and a long cwd escaped for HTML passes that.
 # A message longer than Telegram's 4096 characters is cut to fit, ending in "…"
@@ -14,6 +16,12 @@ set -euo pipefail
 # Output: JSON response on success, error message on failure
 # Debug: Set TELEGRAM_NOTIFIER_DEBUG=1 to print the payload and the response
 # (never `set -x`: the trace would print the bot token wherever it is expanded)
+
+NO_LINK_PREVIEW=false
+if [[ "${1:-}" == "--no-link-preview" ]]; then
+  NO_LINK_PREVIEW=true
+  shift
+fi
 
 MESSAGE=$(cat)
 
@@ -44,6 +52,7 @@ fi
 # crosses a 4 KB boundary of its input into two U+FFFD
 JSON_PAYLOAD=$(printf '%s' "$MESSAGE" | jq -n \
   --arg chat_id "$TELEGRAM_CHAT_ID" \
+  --argjson no_link_preview "$NO_LINK_PREVIEW" \
   --rawfile text /dev/stdin '
   # Telegram counts 4096 characters after HTML parsing; count UTF-16 code units (an
   # emoji counts 2)
@@ -115,7 +124,8 @@ JSON_PAYLOAD=$(printf '%s' "$MESSAGE" | jq -n \
            select(.n > $max) | .cut))
         // $whole
     end;
-  {chat_id: $chat_id, text: ($text | bound(4096)), parse_mode: "HTML"}')
+  {chat_id: $chat_id, text: ($text | bound(4096)), parse_mode: "HTML"}
+  + if $no_link_preview then {link_preview_options: {is_disabled: true}} else {} end')
 
 if [[ "${TELEGRAM_NOTIFIER_DEBUG:-}" == "1" ]]; then
   echo "Payload: $JSON_PAYLOAD" >&2

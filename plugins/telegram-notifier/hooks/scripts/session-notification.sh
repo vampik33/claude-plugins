@@ -5,6 +5,10 @@
 { set +x; } >/dev/null 2>&1
 set -euo pipefail
 
+# Inside the claude session ai-summary.sh starts (it sets TELEGRAM_NOTIFIER_NESTED),
+# do nothing: that session must not send a notification or start another summary
+[[ -z "${TELEGRAM_NOTIFIER_NESTED:-}" ]] || exit 0
+
 # Send Telegram notification when session ends (if configured)
 # Checks session duration against threshold from settings
 
@@ -113,6 +117,8 @@ deliver() {
   # Get custom message (project body > user body)
   CUSTOM_MESSAGE=$(get_notification_body)
 
+  TIMEOUT_BIN=$(command -v timeout || command -v gtimeout || true)
+
   # Get transcript summary if available
   TASK_SUMMARY=""
   if [[ -n "${TRANSCRIPT_PATH:-}" && -f "${TRANSCRIPT_PATH}" ]]; then
@@ -121,7 +127,6 @@ deliver() {
     # goes without a summary. With neither, only a transcript of at most 10 MB is
     # summarized (about 0.1 s); a larger one goes without a summary
     SUMMARIZE=("$SCRIPT_DIR/summarize-transcript.sh" "$TRANSCRIPT_PATH")
-    TIMEOUT_BIN=$(command -v timeout || command -v gtimeout || true)
     if [[ -n "$TIMEOUT_BIN" ]]; then
       SUMMARIZE=("$TIMEOUT_BIN" 4 "${SUMMARIZE[@]}")
     else
@@ -140,6 +145,26 @@ deliver() {
     fi
   fi
 
+  # With ai_summary: true in the user config (a project config can only turn it
+  # off: is_ai_summary_enabled), a few sentences from Claude Haiku (ai-summary.sh), only
+  # under timeout/gtimeout so a hung call can't keep the job alive. The detached job
+  # gives it 30 s and moves curl's deadline by the time it took; debug mode, in the
+  # foreground inside the hook's 10 s, gives it what is left until 5 s after the
+  # script started, leaving curl at least 2 s. A failure or timeout leaves it out.
+  # Its stderr goes where the job's does: nowhere, or the hook output in debug mode
+  AI_SUMMARY=""
+  AI_SECONDS=0
+  if [[ -n "$TIMEOUT_BIN" && -n "${TRANSCRIPT_PATH:-}" && -f "${TRANSCRIPT_PATH}" \
+    && "$(is_ai_summary_enabled)" == "true" ]]; then
+    AI_LIMIT=30
+    [[ "${TELEGRAM_NOTIFIER_DEBUG:-}" != "1" ]] || AI_LIMIT=$((5 - SECONDS))
+    if ((AI_LIMIT >= 1)); then
+      AI_START=$SECONDS
+      AI_SUMMARY=$("$TIMEOUT_BIN" -k 1 "$AI_LIMIT" "$SCRIPT_DIR/ai-summary.sh" "$TRANSCRIPT_PATH" || echo "")
+      [[ "${TELEGRAM_NOTIFIER_DEBUG:-}" == "1" ]] || AI_SECONDS=$((SECONDS - AI_START))
+    fi
+  fi
+
   # Build notification message parts
   MESSAGE_PARTS=()
   if [[ -n "$CUSTOM_MESSAGE" ]]; then
@@ -148,7 +173,10 @@ deliver() {
     MESSAGE_PARTS+=("<b>Claude Code session completed in $(escape_html "$PROJECT_NAME") (${ELAPSED_MINUTES}m)</b>")
   fi
 
-  # Summary is already HTML-escaped by summarize-transcript.sh
+  # Both summaries are already HTML-escaped by their scripts
+  if [[ -n "$AI_SUMMARY" ]]; then
+    MESSAGE_PARTS+=("$AI_SUMMARY")
+  fi
   if [[ -n "$TASK_SUMMARY" ]]; then
     MESSAGE_PARTS+=("$TASK_SUMMARY")
   fi
@@ -165,12 +193,15 @@ deliver() {
   MESSAGE=$(printf '%s\n\n' "${MESSAGE_PARTS[@]}")
   MESSAGE="${MESSAGE%$'\n\n'}"
 
-  # curl gets the time left until 8 s after this script started (SECONDS): in debug
-  # mode the hook ends inside its 10 s, and the detached job ends too
-  SEND_TIME=$((8 - SECONDS))
+  # curl gets the time left until 8 s after this script started (SECONDS), plus the
+  # AI summary's time in the detached job: in debug mode the hook ends inside its
+  # 10 s, and the detached job ends too
+  SEND_TIME=$((8 + AI_SECONDS - SECONDS))
   ((SEND_TIME >= 1)) || SEND_TIME=1
 
-  # Send notification using shared script (handles JSON escaping and response validation)
+  # Send notification using shared script (handles JSON escaping and response
+  # validation), with link previews off: the AI summary is a model's text, and a link
+  # in it must not make Telegram fetch the URL
   if [[ "${TELEGRAM_NOTIFIER_DEBUG:-}" == "1" ]]; then
     echo "Sending notification: $MESSAGE" >&2
   fi
@@ -178,7 +209,7 @@ deliver() {
   # stderr line, which never holds the token) is recorded for the next SessionStart
   # to report (lib/last_error.sh)
   local err sent=1
-  err=$(printf '%s' "$MESSAGE" | bash "$SCRIPT_DIR/send-telegram.sh" "$SEND_TIME" 2>&1 > /dev/null) || sent=0
+  err=$(printf '%s' "$MESSAGE" | bash "$SCRIPT_DIR/send-telegram.sh" --no-link-preview "$SEND_TIME" 2>&1 > /dev/null) || sent=0
   # Debug mode: the sender's payload and response lines
   if [[ "${TELEGRAM_NOTIFIER_DEBUG:-}" == "1" && -n "$err" ]]; then
     printf '%s\n' "$err" >&2

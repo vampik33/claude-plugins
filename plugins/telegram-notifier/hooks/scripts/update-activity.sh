@@ -5,6 +5,10 @@
 { set +x; } >/dev/null 2>&1
 set -euo pipefail
 
+# Inside the claude session ai-summary.sh starts (it sets TELEGRAM_NOTIFIER_NESTED),
+# do nothing
+[[ -z "${TELEGRAM_NOTIFIER_NESTED:-}" ]] || exit 0
+
 # Update last activity timestamp on each user prompt
 # Called by UserPromptSubmit hook
 

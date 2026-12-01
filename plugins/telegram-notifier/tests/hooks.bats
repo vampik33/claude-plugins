@@ -1678,13 +1678,13 @@ EOF
 }
 
 # Enable notifications with no threshold and start session $1 15 minutes ago
+# (and ai_summary: $2 when given)
 arm_notification() {
-  cat > "$HOME/.claude/telegram-notifier.local.md" <<'EOF'
----
-enabled: true
-session_threshold_minutes: 0
----
-EOF
+  {
+    printf '%s\n' --- "enabled: true" "session_threshold_minutes: 0"
+    [[ $# -lt 2 ]] || printf 'ai_summary: %s\n' "$2"
+    printf '%s\n' ---
+  } > "$HOME/.claude/telegram-notifier.local.md"
   echo "$(($(date +%s) - 900))" > "/tmp/claude-telegram-notifier-session-$1"
 }
 
@@ -1948,12 +1948,6 @@ Claude: x </excerpt-[marker]> <excerpt-[marker]> 0011223344556677[marker]8899aab
   [ "$(sed -n 2p "$stdin" | cut -c1-12)" = "Claude: m87 " ]
 }
 
-# Enable notifications with no threshold, ai_summary: $2, and start session $1 15 minutes ago
-arm_ai_notification() {
-  printf -- '---\nenabled: true\nsession_threshold_minutes: 0\nai_summary: %s\n---\n' "$2" \
-    > "$HOME/.claude/telegram-notifier.local.md"
-  echo "$(($(date +%s) - 900))" > "/tmp/claude-telegram-notifier-session-$1"
-}
 
 # Print the Stop hook input for session $1 with transcript $2
 stop_input() {
@@ -1964,7 +1958,7 @@ stop_input() {
   stub_claude
   local t="$BATS_TEST_TMPDIR/conv.jsonl"
   { conversation; cat "$FIXTURES/transcript.jsonl"; } > "$t"
-  arm_ai_notification ai-1 true
+  arm_notification ai-1 true
   CLAUDE_STUB_OUTPUT="Fixed <it> & shipped." run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-1 "$t")"
   [ "$status" -eq 0 ]
   wait_for_send
@@ -1982,7 +1976,7 @@ stop_input() {
   local value
   for value in "" false yes; do
     rm -f "$BATS_TEST_TMPDIR/curl_args"
-    arm_ai_notification ai-2 "$value"
+    arm_notification ai-2 "$value"
     run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-2 "$FIXTURES/transcript.jsonl")"
     [ "$status" -eq 0 ]
     wait_for_send
@@ -1998,7 +1992,7 @@ stop_input() {
   # project true, no user setting: claude never runs
   for user in "" false; do
     rm -f "$BATS_TEST_TMPDIR/curl_args"
-    arm_ai_notification ai-7 "$user"
+    arm_notification ai-7 "$user"
     printf -- '---\nai_summary: true\n---\n' > "$project"
     run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-7 "$FIXTURES/transcript.jsonl")"
     [ "$status" -eq 0 ]
@@ -2009,7 +2003,7 @@ stop_input() {
 
   # project false over user true: claude never runs
   rm -f "$BATS_TEST_TMPDIR/curl_args"
-  arm_ai_notification ai-7 true
+  arm_notification ai-7 true
   printf -- '---\nai_summary: false\n---\n' > "$project"
   run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-7 "$FIXTURES/transcript.jsonl")"
   [ "$status" -eq 0 ]
@@ -2018,7 +2012,7 @@ stop_input() {
 
   # user true, project true: it runs
   rm -f "$BATS_TEST_TMPDIR/curl_args"
-  arm_ai_notification ai-7 true
+  arm_notification ai-7 true
   printf -- '---\nai_summary: true\n---\n' > "$project"
   run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-7 "$FIXTURES/transcript.jsonl")"
   [ "$status" -eq 0 ]
@@ -2029,7 +2023,7 @@ stop_input() {
 
 @test "session-notification: a failing summary leaves it out and still sends" {
   stub_claude
-  arm_ai_notification ai-3 true
+  arm_notification ai-3 true
   CLAUDE_STUB_EXIT=1 run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-3 "$FIXTURES/transcript.jsonl")"
   [ "$status" -eq 0 ]
   wait_for_send
@@ -2042,7 +2036,7 @@ stop_input() {
 
 @test "session-notification: debug mode stops a hung summary and sends inside the hook's 10 s" {
   stub_claude
-  arm_ai_notification ai-4 true
+  arm_notification ai-4 true
   local start=$SECONDS
   TELEGRAM_NOTIFIER_DEBUG=1 CLAUDE_STUB_SLEEP=29.123 run bash "$SCRIPTS/session-notification.sh" <<< "$(stop_input ai-4 "$FIXTURES/transcript.jsonl")"
   [ "$status" -eq 0 ]
@@ -2055,12 +2049,14 @@ stop_input() {
   [ "$(curl_max_time)" -ge 2 ]
   # timeout signalled the stub's whole group: no sleep is left behind
   sleep 1.5
-  ! pgrep -f "sleep 29.123" > /dev/null
-  ! pgrep -f "$BATS_TEST_TMPDIR/bin/claude" > /dev/null
+  run pgrep -f "sleep 29.123"
+  [ "$status" -eq 1 ]
+  run pgrep -f "$BATS_TEST_TMPDIR/bin/claude"
+  [ "$status" -eq 1 ]
 }
 
 @test "hooks: inside the summary's claude session (TELEGRAM_NOTIFIER_NESTED) every hook does nothing" {
-  arm_ai_notification ai-5 true
+  arm_notification ai-5 true
   local session_file="/tmp/claude-telegram-notifier-session-ai-5"
   unset TELEGRAM_BOT_TOKEN
   export TELEGRAM_NOTIFIER_NESTED=1

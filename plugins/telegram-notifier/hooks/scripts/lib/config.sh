@@ -45,20 +45,18 @@ resolve_config_field() {
 # off (ai_summary: false)
 # Returns: "true" or "false"
 is_ai_summary_enabled() {
-  local user_config project_config
-  user_config=$(get_user_config_path)
-  project_config=$(get_project_config_path)
-  if [[ ! -f "$user_config" ]] \
-    || [[ "$(parse_yaml_field "ai_summary" "" "$(extract_frontmatter "$user_config")")" != "true" ]]; then
+  if [[ "$(read_ai_summary "$(get_user_config_path)")" == "true" \
+    && "$(read_ai_summary "$(get_project_config_path)")" != "false" ]]; then
+    printf '%s\n' "true"
+  else
     printf '%s\n' "false"
-    return
   fi
-  if [[ -f "$project_config" ]] \
-    && [[ "$(parse_yaml_field "ai_summary" "" "$(extract_frontmatter "$project_config")")" == "false" ]]; then
-    printf '%s\n' "false"
-    return
-  fi
-  printf '%s\n' "true"
+}
+
+# Print one config file's ai_summary value, or nothing without the file or field
+read_ai_summary() {
+  [[ -f "$1" ]] || return 0
+  parse_yaml_field "ai_summary" "" "$(extract_frontmatter "$1")"
 }
 
 # Check if plugin is enabled

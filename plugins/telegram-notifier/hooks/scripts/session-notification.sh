@@ -150,20 +150,18 @@ deliver() {
   # under timeout/gtimeout so a hung call can't keep the job alive. The detached job
   # gives it 30 s and moves curl's deadline by the time it took; debug mode, in the
   # foreground inside the hook's 10 s, gives it what is left until 5 s after the
-  # script started, leaving curl at least 3 s. A failure or timeout leaves it out
+  # script started, leaving curl at least 2 s. A failure or timeout leaves it out.
+  # Its stderr goes where the job's does: nowhere, or the hook output in debug mode
   AI_SUMMARY=""
   AI_SECONDS=0
-  if [[ "$(is_ai_summary_enabled)" == "true" && -n "$TIMEOUT_BIN" \
-    && -n "${TRANSCRIPT_PATH:-}" && -f "${TRANSCRIPT_PATH}" ]]; then
-    if [[ "${TELEGRAM_NOTIFIER_DEBUG:-}" == "1" ]]; then
-      AI_LIMIT=$((5 - SECONDS))
-      if ((AI_LIMIT >= 1)); then
-        AI_SUMMARY=$("$TIMEOUT_BIN" -k 1 "$AI_LIMIT" "$SCRIPT_DIR/ai-summary.sh" "$TRANSCRIPT_PATH" || echo "")
-      fi
-    else
+  if [[ -n "$TIMEOUT_BIN" && -n "${TRANSCRIPT_PATH:-}" && -f "${TRANSCRIPT_PATH}" \
+    && "$(is_ai_summary_enabled)" == "true" ]]; then
+    AI_LIMIT=30
+    [[ "${TELEGRAM_NOTIFIER_DEBUG:-}" != "1" ]] || AI_LIMIT=$((5 - SECONDS))
+    if ((AI_LIMIT >= 1)); then
       AI_START=$SECONDS
-      AI_SUMMARY=$("$TIMEOUT_BIN" -k 2 30 "$SCRIPT_DIR/ai-summary.sh" "$TRANSCRIPT_PATH" 2>/dev/null || echo "")
-      AI_SECONDS=$((SECONDS - AI_START))
+      AI_SUMMARY=$("$TIMEOUT_BIN" -k 1 "$AI_LIMIT" "$SCRIPT_DIR/ai-summary.sh" "$TRANSCRIPT_PATH" || echo "")
+      [[ "${TELEGRAM_NOTIFIER_DEBUG:-}" == "1" ]] || AI_SECONDS=$((SECONDS - AI_START))
     fi
   fi
 

@@ -203,3 +203,87 @@ EOF
   run resolve_config_field "session_threshold_minutes" "10"
   [ "$output" = "-n" ]
 }
+
+# --- is_ai_summary_enabled ---
+
+# Write the user and project configs with ai_summary: $1 and $2 ("unset": a config
+# without the field)
+ai_summary_case() {
+  local value config
+  for config in "$HOME/.claude/telegram-notifier.local.md:$1" "$CLAUDE_PROJECT_DIR/.claude/telegram-notifier.local.md:$2"; do
+    value=${config##*:}
+    if [[ "$value" == unset ]]; then
+      printf -- '---\nenabled: true\n---\n' > "${config%:*}"
+    else
+      printf -- '---\nenabled: true\nai_summary: %s\n---\n' "$value" > "${config%:*}"
+    fi
+  done
+}
+
+@test "is_ai_summary_enabled: user true, project true -> true" {
+  ai_summary_case true true
+  run is_ai_summary_enabled
+  [ "$output" = "true" ]
+}
+
+@test "is_ai_summary_enabled: user true, project false -> false" {
+  ai_summary_case true false
+  run is_ai_summary_enabled
+  [ "$output" = "false" ]
+}
+
+@test "is_ai_summary_enabled: user true, project unset -> true" {
+  ai_summary_case true unset
+  run is_ai_summary_enabled
+  [ "$output" = "true" ]
+}
+
+@test "is_ai_summary_enabled: user false, project true -> false" {
+  ai_summary_case false true
+  run is_ai_summary_enabled
+  [ "$output" = "false" ]
+}
+
+@test "is_ai_summary_enabled: user false, project false -> false" {
+  ai_summary_case false false
+  run is_ai_summary_enabled
+  [ "$output" = "false" ]
+}
+
+@test "is_ai_summary_enabled: user false, project unset -> false" {
+  ai_summary_case false unset
+  run is_ai_summary_enabled
+  [ "$output" = "false" ]
+}
+
+@test "is_ai_summary_enabled: user unset, project true -> false" {
+  ai_summary_case unset true
+  run is_ai_summary_enabled
+  [ "$output" = "false" ]
+}
+
+@test "is_ai_summary_enabled: user unset, project false -> false" {
+  ai_summary_case unset false
+  run is_ai_summary_enabled
+  [ "$output" = "false" ]
+}
+
+@test "is_ai_summary_enabled: user unset, project unset -> false" {
+  ai_summary_case unset unset
+  run is_ai_summary_enabled
+  [ "$output" = "false" ]
+}
+
+@test "is_ai_summary_enabled: false without any config, or with a project config alone" {
+  rm -f "$HOME/.claude/telegram-notifier.local.md" "$CLAUDE_PROJECT_DIR/.claude/telegram-notifier.local.md"
+  run is_ai_summary_enabled
+  [ "$output" = "false" ]
+  printf -- '---\nai_summary: true\n---\n' > "$CLAUDE_PROJECT_DIR/.claude/telegram-notifier.local.md"
+  run is_ai_summary_enabled
+  [ "$output" = "false" ]
+  # the user config alone turns it on
+  rm -f "$CLAUDE_PROJECT_DIR/.claude/telegram-notifier.local.md"
+  printf -- '---\nai_summary: true\n---\n' > "$HOME/.claude/telegram-notifier.local.md"
+  run is_ai_summary_enabled
+  [ "$output" = "true" ]
+}

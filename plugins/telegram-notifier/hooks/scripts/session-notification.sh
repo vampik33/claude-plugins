@@ -145,14 +145,15 @@ deliver() {
     fi
   fi
 
-  # With ai_summary: true, a few sentences from Claude Haiku (ai-summary.sh), only
+  # With ai_summary: true in the user config (a project config can only turn it
+  # off: is_ai_summary_enabled), a few sentences from Claude Haiku (ai-summary.sh), only
   # under timeout/gtimeout so a hung call can't keep the job alive. The detached job
   # gives it 30 s and moves curl's deadline by the time it took; debug mode, in the
   # foreground inside the hook's 10 s, gives it what is left until 5 s after the
   # script started, leaving curl at least 3 s. A failure or timeout leaves it out
   AI_SUMMARY=""
   AI_SECONDS=0
-  if [[ "$(resolve_config_field "ai_summary" "false")" == "true" && -n "$TIMEOUT_BIN" \
+  if [[ "$(is_ai_summary_enabled)" == "true" && -n "$TIMEOUT_BIN" \
     && -n "${TRANSCRIPT_PATH:-}" && -f "${TRANSCRIPT_PATH}" ]]; then
     if [[ "${TELEGRAM_NOTIFIER_DEBUG:-}" == "1" ]]; then
       AI_LIMIT=$((5 - SECONDS))
@@ -200,7 +201,9 @@ deliver() {
   SEND_TIME=$((8 + AI_SECONDS - SECONDS))
   ((SEND_TIME >= 1)) || SEND_TIME=1
 
-  # Send notification using shared script (handles JSON escaping and response validation)
+  # Send notification using shared script (handles JSON escaping and response
+  # validation), with link previews off: the AI summary is a model's text, and a link
+  # in it must not make Telegram fetch the URL
   if [[ "${TELEGRAM_NOTIFIER_DEBUG:-}" == "1" ]]; then
     echo "Sending notification: $MESSAGE" >&2
   fi
@@ -208,7 +211,7 @@ deliver() {
   # stderr line, which never holds the token) is recorded for the next SessionStart
   # to report (lib/last_error.sh)
   local err sent=1
-  err=$(printf '%s' "$MESSAGE" | bash "$SCRIPT_DIR/send-telegram.sh" "$SEND_TIME" 2>&1 > /dev/null) || sent=0
+  err=$(printf '%s' "$MESSAGE" | bash "$SCRIPT_DIR/send-telegram.sh" --no-link-preview "$SEND_TIME" 2>&1 > /dev/null) || sent=0
   # Debug mode: the sender's payload and response lines
   if [[ "${TELEGRAM_NOTIFIER_DEBUG:-}" == "1" && -n "$err" ]]; then
     printf '%s\n' "$err" >&2

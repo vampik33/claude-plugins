@@ -39,6 +39,28 @@ resolve_config_field() {
   printf '%s\n' "$default"
 }
 
+# Whether the Stop hook writes an AI summary. Unlike resolve_config_field, only the
+# user config can turn it on (ai_summary: true): it sends the conversation to a model,
+# and a project config comes with a repository. A project config can only turn it
+# off (ai_summary: false)
+# Returns: "true" or "false"
+is_ai_summary_enabled() {
+  local user_config project_config
+  user_config=$(get_user_config_path)
+  project_config=$(get_project_config_path)
+  if [[ ! -f "$user_config" ]] \
+    || [[ "$(parse_yaml_field "ai_summary" "" "$(extract_frontmatter "$user_config")")" != "true" ]]; then
+    printf '%s\n' "false"
+    return
+  fi
+  if [[ -f "$project_config" ]] \
+    && [[ "$(parse_yaml_field "ai_summary" "" "$(extract_frontmatter "$project_config")")" == "false" ]]; then
+    printf '%s\n' "false"
+    return
+  fi
+  printf '%s\n' "true"
+}
+
 # Check if plugin is enabled
 # Returns: "true", "false", or "unconfigured"
 # Uses resolve_config_field pattern: project > user > default

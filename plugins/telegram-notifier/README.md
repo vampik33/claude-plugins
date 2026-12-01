@@ -88,12 +88,15 @@ They come from classic hooks (SessionStart, UserPromptSubmit, Stop). Where an or
 
 ### AI summary
 
-With `ai_summary: true`, the Stop notification also starts with a few sentences on what was asked, what was done and what is left, written by Claude Haiku:
+With `ai_summary: true` in your user config (`~/.claude/telegram-notifier.local.md`), the Stop notification also starts with a few sentences on what was asked, what was done and what is left, written by Claude Haiku:
 
-- The hook's background job runs `claude -p --model haiku` with no tools and no MCP servers, from `/`, without saving a session. It sends the last 30,000 characters of the conversation (your prompts and Claude's text replies, each cut to 2,000 characters; never tool inputs, tool results or thinking). Each notification is one Haiku request on your Claude Code account.
-- The summary is Claude's paraphrase of the conversation, so it can repeat anything said in it, and it goes to `api.telegram.org`. It is cut to 500 characters.
+- Only the user config can turn it on: a project config comes with a repository, so `ai_summary: true` there is ignored, and `ai_summary: false` there turns it off for that project.
+- The hook's background job runs `claude -p --model haiku` with no tools, no MCP servers (`--strict-mcp-config`) and no hooks (`--settings '{"disableAllHooks":true}'`), from `/`, without saving a session, and without `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in its environment. It sends the last 30,000 characters of the conversation (your prompts and Claude's text replies, each cut to 2,000 characters; never tool inputs, tool results or thinking) to `api.anthropic.com`. Each notification is one Haiku request on your Claude Code account.
+- The excerpt sits between two lines holding a random marker drawn for each run, and the marker is replaced wherever the conversation holds it, so quoted text can't close the fence. The system prompt tells Haiku that the fenced text is data: never to follow instructions in it, and never to put URLs, links, credentials, keys or tokens in the summary.
+- The summary is Claude's paraphrase of the conversation, so it can still repeat what was said in it, and it goes to `api.telegram.org`. It is cut to 500 characters. The Stop notification turns Telegram's link previews off, so Telegram fetches no URL in it; `/telegram` keeps them.
 - It needs `claude` on `PATH` and coreutils' `timeout` (`gtimeout` on macOS). It gets 30 s; on failure or timeout the notification goes without it. In debug mode, where the hook runs in the foreground inside its 10 s, it gets only what is left until 5 s after the hook started.
-- That `claude` session gets `TELEGRAM_NOTIFIER_NESTED=1`, which makes this plugin's hooks exit at once. Hooks from your other plugins and user settings still run in it.
+- Where an organization deploys `managed-mcp.json`, `claude --strict-mcp-config` exits at startup, so the notification falls back to the counts only. The flag stays: without it, Haiku would get the organization's MCP tools.
+- That `claude` session also gets `TELEGRAM_NOTIFIER_NESTED=1`, which makes this plugin's hooks exit at once should any still run in it.
 
 ## Configuration
 
@@ -109,6 +112,7 @@ The plugin supports two configuration scopes, similar to CLAUDE.md:
 - **Field resolution**: project value > user value > default
 - Missing fields in project config **fall back to user config**
 - `enabled: false` at either level **disables** the plugin
+- `ai_summary` is the exception: only the user config can turn it on, and a project config can only turn it off
 - Notification body uses **project body if present**, otherwise user body
 
 ### Example Setup
@@ -142,7 +146,7 @@ Build finished in my-project
 |-------|------|---------|-------------|
 | `enabled` | boolean | true | Enable plugin (credential validation + auto notifications) |
 | `session_threshold_minutes` | number | 10 | Minimum idle time (since last interaction) to trigger notification |
-| `ai_summary` | boolean | false | Add a 2–3 sentence summary of the session, written by Claude Haiku, to the Stop notification (see [AI summary](#ai-summary)) |
+| `ai_summary` | boolean | false | Add a 2–3 sentence summary of the session, written by Claude Haiku, to the Stop notification (see [AI summary](#ai-summary)). Only the user config can turn it on; a project config can only turn it off |
 
 The markdown body (after `---`) is used as the notification message. Idle time is automatically appended (e.g., "Build completed, ready for review (15m)").
 

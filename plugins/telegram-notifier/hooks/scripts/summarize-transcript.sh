@@ -77,14 +77,15 @@ TOOLS=$(LC_ALL=C sed -n '/"tool_use"/{s/\\/\\\\/g;s/"/\\"/g;s/'"$TAB"'/\\t/g;s/'
       | select(type == "object" and .type == "assistant")
       | .message.content[]? | select(type == "object" and .type == "tool_use")) as $t
     ({e: {}, w: {}, b: [], r: 0};
-     . as $s | try (
-       if $t.name == "Edit" then reduce ($t | files) as $f (.; .e[$f.p] = $f.n)
-       elif $t.name == "Write" then reduce ($t | files) as $f (.; .w[$f.p] = $f.n)
-       elif $t.name == "Read" then .r += ([$t | paths] | length)
-       elif $t.name == "Bash" and (.b | length) < 5 then
-         .b += [$t.input.command // empty | tostring | program]
-       else . end
-     ) catch $s)
+     # try only around what reads $t: a tool call jq fails to read adds nothing. Never
+     # around the state (". as $s | try … catch $s"): a second reference to it makes
+     # jq copy the .e/.w maps on every call, quadratic in the number of paths
+     if $t.name == "Edit" then reduce ([try ($t | files) catch empty][]) as $f (.; .e[$f.p] = $f.n)
+     elif $t.name == "Write" then reduce ([try ($t | files) catch empty][]) as $f (.; .w[$f.p] = $f.n)
+     elif $t.name == "Read" then .r += ([try ($t | paths) catch empty] | length)
+     elif $t.name == "Bash" and (.b | length) < 5 then
+       .b += [try ($t.input.command // empty | tostring | program) catch empty]
+     else . end)
   | (.e[] | "E:" + .), (.w[] | "W:" + .),
     (.b[] | "B:" + .), "R:\(.r)"
 ' 2>/dev/null || true)

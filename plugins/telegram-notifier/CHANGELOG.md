@@ -5,6 +5,11 @@ All notable changes to the Telegram Notifier plugin will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.1] - 2026-12-02
+
+### Fixed
+- A project `ai_summary` override now fails closed: the parsed boolean is compared case-insensitively (`ai_summary: FALSE` turns it off), and a project value that is neither absent nor true disables the summary instead of leaving it on
+
 ## [1.10.0] - 2026-12-01
 
 ### Added

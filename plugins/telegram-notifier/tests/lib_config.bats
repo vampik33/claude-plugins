@@ -274,6 +274,21 @@ ai_summary_case() {
   [ "$output" = "false" ]
 }
 
+@test "is_ai_summary_enabled: boolean values are case-insensitive" {
+  ai_summary_case TRUE TRUE
+  run is_ai_summary_enabled
+  [ "$output" = "true" ]
+  ai_summary_case true FALSE
+  run is_ai_summary_enabled
+  [ "$output" = "false" ]
+}
+
+@test "is_ai_summary_enabled: an unrecognized project value turns it off" {
+  ai_summary_case true bogus
+  run is_ai_summary_enabled
+  [ "$output" = "false" ]
+}
+
 @test "is_ai_summary_enabled: false without any config, or with a project config alone" {
   rm -f "$HOME/.claude/telegram-notifier.local.md" "$CLAUDE_PROJECT_DIR/.claude/telegram-notifier.local.md"
   run is_ai_summary_enabled

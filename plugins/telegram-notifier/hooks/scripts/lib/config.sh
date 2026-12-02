@@ -45,18 +45,22 @@ resolve_config_field() {
 # off (ai_summary: false)
 # Returns: "true" or "false"
 is_ai_summary_enabled() {
-  if [[ "$(read_ai_summary "$(get_user_config_path)")" == "true" \
-    && "$(read_ai_summary "$(get_project_config_path)")" != "false" ]]; then
+  local user_value project_value
+  user_value=$(read_ai_summary "$(get_user_config_path)")
+  project_value=$(read_ai_summary "$(get_project_config_path)")
+  # Fail closed: a project value other than true turns the summary off
+  if [[ "$user_value" == "true" && ( -z "$project_value" || "$project_value" == "true" ) ]]; then
     printf '%s\n' "true"
   else
     printf '%s\n' "false"
   fi
 }
 
-# Print one config file's ai_summary value, or nothing without the file or field
+# Print one config file's ai_summary value, normalized to lowercase, or nothing
+# without the file or field
 read_ai_summary() {
   [[ -f "$1" ]] || return 0
-  parse_yaml_field "ai_summary" "" "$(extract_frontmatter "$1")"
+  parse_yaml_field "ai_summary" "" "$(extract_frontmatter "$1")" | tr '[:upper:]' '[:lower:]'
 }
 
 # Check if plugin is enabled

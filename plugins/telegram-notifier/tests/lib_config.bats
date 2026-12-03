@@ -289,6 +289,15 @@ ai_summary_case() {
   [ "$output" = "false" ]
 }
 
+@test "is_ai_summary_enabled: an explicitly empty project value turns it off" {
+  local value
+  for value in "" "''" '""'; do
+    ai_summary_case true "$value"
+    run is_ai_summary_enabled
+    [ "$output" = "false" ] || { echo "project ai_summary: $value kept it on"; false; }
+  done
+}
+
 @test "is_ai_summary_enabled: false without any config, or with a project config alone" {
   rm -f "$HOME/.claude/telegram-notifier.local.md" "$CLAUDE_PROJECT_DIR/.claude/telegram-notifier.local.md"
   run is_ai_summary_enabled

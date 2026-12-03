@@ -45,15 +45,23 @@ resolve_config_field() {
 # off (ai_summary: false)
 # Returns: "true" or "false"
 is_ai_summary_enabled() {
-  local user_value project_value
+  local user_value project_value project_config
   user_value=$(read_ai_summary "$(get_user_config_path)")
-  project_value=$(read_ai_summary "$(get_project_config_path)")
+  project_config=$(get_project_config_path)
+  project_value=$(read_ai_summary "$project_config")
   # Fail closed: a project value other than true turns the summary off
-  if [[ "$user_value" == "true" && ( -z "$project_value" || "$project_value" == "true" ) ]]; then
+  if [[ "$user_value" == "true" ]] &&
+    { ! has_ai_summary_field "$project_config" || [[ "$project_value" == "true" ]]; }; then
     printf '%s\n' "true"
   else
     printf '%s\n' "false"
   fi
+}
+
+# Whether one config file sets ai_summary, even to an empty value
+has_ai_summary_field() {
+  [[ -f "$1" ]] || return 1
+  grep -q '^ai_summary:' <<< "$(extract_frontmatter "$1")"
 }
 
 # Print one config file's ai_summary value, normalized to lowercase, or nothing

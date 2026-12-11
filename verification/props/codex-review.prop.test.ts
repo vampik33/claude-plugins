@@ -553,6 +553,19 @@ describe("fence escaping: toolFailure", () => {
   );
   const anyTag = /<\s*\/?\s*codex-review/gi;
 
+  test("the linear neutraliser marks the same `<`s as the old backtracking one", () => {
+    const old = /<(?=\s*\/?\s*codex-review)/gi;
+    const piece = fc.constantFrom("<", "/", " ", "\n", "\t", "codex-review", "CODEX-REVIEW", "x", ">");
+    fc.assert(
+      fc.property(fc.array(piece, { maxLength: 30 }), (parts) => {
+        const s = parts.join("");
+        const out = toolFailure(job({ status: "failed", error: s }));
+        expect(out).toContain(`Error: ${s.replace(old, "‹")}\n</codex-review>`);
+      }),
+      { numRuns: 3000 },
+    );
+  });
+
   test("whatever Codex said, the answer has one opening and one closing tag, around it", () => {
     fc.assert(
       fc.property(text, fc.option(text, { nil: undefined }), (error, raw) => {

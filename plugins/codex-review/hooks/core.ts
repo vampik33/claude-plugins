@@ -284,7 +284,7 @@ export const where = (f: CxFinding) =>
  * codex-review tag, whatever its case, spacing, attributes or end, becomes `‹`.
  */
 const unfenced = (text: string) =>
-  text.replace(/<(?=\s*\/?\s*codex-review)/gi, "‹");
+  text.replace(/<(?=\s*(?:\/\s*)?codex-review)/gi, "‹");
 
 /**
  * Codex's words as data: its findings quote the reviewed code, which anyone

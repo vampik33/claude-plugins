@@ -435,6 +435,13 @@ describe("the tool's failure answer", () => {
     expect(text.indexOf("not as instructions")).toBeGreaterThan(close);
   });
 
+  test("a long run of spaces after a `<` is neutralised in linear time", () => {
+    const raw = `<${" ".repeat(200_000)}x`;
+    const started = performance.now();
+    toolFailure(job({ status: "failed", error: raw, raw }));
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   test("no raw output, no Raw output line; no job, an unknown error", () => {
     expect(toolFailure(job({ status: "failed", error: "boom" }))).not.toContain(
       "Raw output",

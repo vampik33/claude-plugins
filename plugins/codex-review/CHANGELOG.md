@@ -4,6 +4,11 @@ All notable changes to the codex-review plugin will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.18] - 2026-12-11
+
+### Fixed
+- A refused liveness probe (`kill -0`, or the CodexReview tool's wait loop, refused by a permission rule or a managed policy) no longer counts as Codex having exited. The job keeps running, and the poller and the tool ask again on their next turn (the tool after one poll interval when both probes are refused). Before, the refusal finished the job from whatever `out.json` held, often nothing, and stored that failure, so the review that came later was lost
+
 ## [0.3.17] - 2026-12-11
 
 ### Fixed

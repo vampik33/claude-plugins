@@ -222,9 +222,13 @@ async function startJob(
   return job;
 }
 
-async function isAlive($: EngineInterface, pid: number): Promise<boolean> {
+/** Whether the process still runs; undefined when the probe did not run (refused, could not start). */
+async function isAlive(
+  $: EngineInterface,
+  pid: number,
+): Promise<boolean | undefined> {
   const r = await run($, ["kill", "-0", String(pid)]);
-  return r?.exitCode === 0;
+  return r ? r.exitCode === 0 : undefined;
 }
 
 /** A failed turn's own error, which the companion's JSON leaves out but its status keeps; else undefined. */
@@ -335,7 +339,8 @@ async function pollJobs($: EngineInterface, t: Tracker): Promise<void> {
   const home = (await $.env.get("HOME").catch(() => undefined)) ?? "";
   const companion = await findCompanion($, home);
   for (const job of running) {
-    if (!(await isAlive($, job.pid))) {
+    // a refused probe says nothing: the job keeps running until one answers
+    if ((await isAlive($, job.pid)) === false) {
       await finishJob($, t, job.id);
       continue;
     }
@@ -445,7 +450,12 @@ async function waitForExit(
       (WAIT_S + 15) * 1000,
     );
     if (r?.exitCode === 0) return true;
-    if (!r && !(await isAlive($, pid))) return true;
+    if (r) continue;
+    const alive = await isAlive($, pid);
+    if (alive === false) return true;
+    // neither probe ran: Codex may still be going, so ask again a poll later
+    if (alive === undefined)
+      await $.clock.sleep(POLL_MS, { signal }).catch(() => undefined);
   }
 }
 

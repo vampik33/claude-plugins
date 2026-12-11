@@ -4,6 +4,11 @@ All notable changes to the codex-review plugin will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.17] - 2026-12-11
+
+### Fixed
+- The CodexReview tool's failure answer fences Codex's error and raw output in `<codex-review>` tags, with the same neutralising as the review fence (any case, spacing, attributes or unclosed tag), and says the text is data, not instructions. Before, the turn error, parse error and raw output reached Claude unfenced next to the tool's own instruction
+
 ## [0.3.16] - 2026-12-11
 
 ### Fixed

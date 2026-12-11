@@ -23,6 +23,7 @@ import {
   SCOPES,
   subcommand,
   target,
+  toolFailure,
   toolText,
   trimJobs,
   turnError,
@@ -553,10 +554,7 @@ export const register: Register = (on, options) => {
     }
     const done = await finishJob($, t, job.id);
     if (!done || done.status !== "completed")
-      return {
-        result: `Codex did not complete a review (do not substitute your own): ${done?.error ?? "unknown error"}${done?.raw ? `\n\nRaw output:\n${done.raw}` : ""}`,
-        isError: true,
-      };
+      return { result: toolFailure(done), isError: true };
     return { result: toolText(done) };
   }).catch(($, e, next) =>
     next.called

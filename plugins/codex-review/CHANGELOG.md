@@ -4,6 +4,11 @@ All notable changes to the codex-review plugin will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.16] - 2026-12-11
+
+### Fixed
+- When Codex's turn fails (the companion's `codex.status` is not 0), the error is the turn's own, read from the companion's `status --json` (`Codex error: …`), e.g. OpenAI flagging the content for cybersecurity risk. Before, it was the JSON parse error of Codex's last progress note, which the companion takes for the review
+
 ## [0.3.15] - 2026-11-25
 
 ### Changed

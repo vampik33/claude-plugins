@@ -7,6 +7,7 @@ import {
   buildRawPrompt,
   chooseBase,
   companionJobId,
+  failedThread,
   fmtAgo,
   idleText,
   isPushCommand,
@@ -20,6 +21,7 @@ import {
   target,
   toolText,
   trimJobs,
+  turnError,
 } from "../hooks/core.ts";
 
 /** A real `adversarial-review --json` output, cut to what the mod reads. */
@@ -358,6 +360,110 @@ describe("companion", () => {
   });
 });
 
+/** A failed adversarial run as the companion writes it: the turn failed, and its last progress note is taken for the review. */
+const FLAGGED_OUT = {
+  review: "Adversarial Review",
+  threadId: "thread-flagged",
+  codex: {
+    status: 1,
+    stderr: "",
+    stdout:
+      "The pinned balances code keeps the provider reference after a drain. I'm checking where Frontier removes contract accounts.",
+  },
+  result: null,
+  rawOutput:
+    "The pinned balances code keeps the provider reference after a drain. I'm checking where Frontier removes contract accounts.",
+  parseError: `Unexpected token 'T', "The pinned"... is not valid JSON`,
+};
+
+const FLAG =
+  "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
+
+/** The companion's `status --json --all` once that run failed: its job log's last lines keep the turn's error. */
+const flaggedStatus = (threadId = "thread-flagged") =>
+  JSON.stringify({
+    running: [],
+    latestFinished: {
+      id: "review-b",
+      jobClass: "review",
+      status: "failed",
+      threadId,
+      progressPreview: [
+        'Command completed: /bin/bash -lc "rg -n remove_account" (exit 0)',
+        `Codex error: ${FLAG}`,
+        "Turn failed.",
+      ],
+    },
+    recent: [
+      {
+        id: "review-a",
+        jobClass: "review",
+        status: "failed",
+        threadId: "thread-other",
+        progressPreview: ["Codex error: stream disconnected", "Turn failed."],
+      },
+    ],
+  });
+
+describe("a failed Codex turn", () => {
+  test("only a run whose turn failed is looked up, by its thread", () => {
+    expect(failedThread(JSON.stringify(FLAGGED_OUT))).toBe("thread-flagged");
+    expect(failedThread(JSON.stringify(REAL))).toBeUndefined();
+    expect(
+      failedThread(JSON.stringify({ ...FLAGGED_OUT, threadId: 7 })),
+    ).toBeUndefined();
+    expect(failedThread("not json")).toBeUndefined();
+    expect(failedThread("null")).toBeUndefined();
+  });
+
+  test("the error is our thread's last Codex error line", () => {
+    expect(turnError(flaggedStatus(), "thread-flagged")).toBe(FLAG);
+    expect(turnError(flaggedStatus(), "thread-other")).toBe(
+      "stream disconnected",
+    );
+    expect(turnError(flaggedStatus(), "thread-missing")).toBeUndefined();
+    expect(turnError("not json", "thread-flagged")).toBeUndefined();
+    expect(
+      turnError(
+        JSON.stringify({
+          running: [{ threadId: "t", progressPreview: ["Turn failed.", 3] }],
+        }),
+        "t",
+      ),
+    ).toBeUndefined();
+  });
+
+  test("a failed turn's error comes before the parse error; a finished one keeps it", () => {
+    const out = readOutcome(
+      "adversarial",
+      JSON.stringify(FLAGGED_OUT),
+      "",
+      FLAG,
+    );
+    expect(out.status).toBe("failed");
+    expect(out.error).toBe(FLAG);
+    expect(out.raw).toBe(FLAGGED_OUT.rawOutput);
+    expect(
+      readOutcome("adversarial", JSON.stringify(FLAGGED_OUT), "").error,
+    ).toBe(FLAGGED_OUT.parseError);
+    const finished = {
+      ...FLAGGED_OUT,
+      codex: { ...FLAGGED_OUT.codex, status: 0 },
+    };
+    expect(
+      readOutcome("adversarial", JSON.stringify(finished), "", FLAG).error,
+    ).toBe(FLAGGED_OUT.parseError);
+    expect(
+      readOutcome(
+        "standard",
+        JSON.stringify({ codex: { status: 1, stderr: "boom", stdout: "" } }),
+        "",
+        FLAG,
+      ).error,
+    ).toBe(FLAG);
+  });
+});
+
 /** The engine's side for a /cx run: git, the companion, its output file. */
 function engine(
   on: any,
@@ -378,6 +484,8 @@ function engine(
     head?: () => string;
     /** Refuse every submitted prompt with this reason */
     submitDrop?: string;
+    /** What the companion's `status --json --all` answers */
+    companionStatus?: string;
   } = {},
 ) {
   const seen = {
@@ -452,6 +560,10 @@ function engine(
       return (seen.started++, (seen.launch = rest.slice(10)), ok("4242\n"));
     if (cmd === "sh") return ok();
     if (cmd === "kill") return seen.alive ? ok() : fail();
+    if (cmd === "node" && rest.includes("--all"))
+      return opts.companionStatus === undefined
+        ? fail()
+        : ok(opts.companionStatus);
     if (cmd === "node") return ok(JSON.stringify({ running: [] }));
     return fail();
   });
@@ -955,6 +1067,29 @@ describe("session", () => {
     const parsed = JSON.parse(r.result!);
     expect(parsed.codexRan).toBe(true);
     expect(parsed.findings[0].severity).toBe("high");
+  });
+
+  test("a Codex turn that failed reports its own error, not the parse error of its last note", async ($, on) => {
+    engine(on, JSON.stringify(FLAGGED_OUT), {
+      companionStatus: flaggedStatus(),
+    });
+    const r = (await $.tool.call({
+      tool: "mcp__codex-review__CodexReview",
+    } as never)) as { result?: string; isError?: boolean };
+    expect(r.isError).toBe(true);
+    expect(r.result).toContain("do not substitute your own");
+    expect(r.result).toContain(FLAG);
+    expect(r.result).not.toContain("is not valid JSON");
+    expect(r.result).not.toContain("stream disconnected");
+  });
+
+  test("when the companion cannot say why, the failure still reports what it has", async ($, on) => {
+    engine(on, JSON.stringify(FLAGGED_OUT));
+    const r = (await $.tool.call({
+      tool: "mcp__codex-review__CodexReview",
+    } as never)) as { result?: string; isError?: boolean };
+    expect(r.isError).toBe(true);
+    expect(r.result).toContain("is not valid JSON");
   });
 
   test("a CodexReview call the permission check refuses starts no review", async ($, on) => {

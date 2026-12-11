@@ -165,8 +165,71 @@ export type Outcome = Pick<CxJob, "review" | "raw" | "error"> & {
   status: "completed" | "failed";
 };
 
-/** What the companion's `--json` output says, with its stderr for when it said nothing. */
-export function readOutcome(mode: CxMode, out: string, err: string): Outcome {
+/**
+ * The thread of a companion run whose Codex turn failed, or undefined. Its
+ * `--json` output drops the turn's error, so that is looked up by thread.
+ */
+export function failedThread(out: string): string | undefined {
+  const payload = parseJson(out);
+  const status = field(field(payload, "codex"), "status");
+  const thread = field(payload, "threadId");
+  return typeof status === "number" &&
+    status !== 0 &&
+    typeof thread === "string" &&
+    thread
+    ? thread
+    : undefined;
+}
+
+const CODEX_ERROR = "Codex error: ";
+
+/** JSON text as unknown; undefined when it is not JSON. */
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** An object's own field, or undefined for anything else. */
+const field = (v: unknown, key: string): unknown =>
+  v !== null && typeof v === "object"
+    ? (v as Record<string, unknown>)[key]
+    : undefined;
+
+/**
+ * The turn's own error, from the companion's `status --json`: the last
+ * "Codex error:" line its job log kept for our thread, or undefined.
+ */
+export function turnError(
+  statusJson: string,
+  threadId: string,
+): string | undefined {
+  const report = parseJson(statusJson);
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  const jobs = [
+    ...list(field(report, "running")),
+    field(report, "latestFinished"),
+    ...list(field(report, "recent")),
+  ];
+  const mine = jobs.find((j) => field(j, "threadId") === threadId);
+  const line = list(field(mine, "progressPreview")).findLast(
+    (l): l is string => typeof l === "string" && l.startsWith(CODEX_ERROR),
+  );
+  return line?.slice(CODEX_ERROR.length).trim() || undefined;
+}
+
+/**
+ * What the companion's `--json` output says, with its stderr for when it said
+ * nothing; `turnErr`, the failed turn's own error, comes first when it failed.
+ */
+export function readOutcome(
+  mode: CxMode,
+  out: string,
+  err: string,
+  turnErr?: string,
+): Outcome {
   let payload: any;
   try {
     payload = JSON.parse(out);
@@ -177,12 +240,13 @@ export function readOutcome(mode: CxMode, out: string, err: string): Outcome {
   const codex = payload?.codex ?? {};
   const said = (v: unknown) => (typeof v === "string" && v ? v : undefined);
   const failed = typeof codex.status === "number" && codex.status !== 0;
+  const why = failed ? said(turnErr) : undefined;
   const text = typeof codex.stdout === "string" ? codex.stdout.trim() : "";
   if (mode === "standard") {
     if (failed || !text)
       return {
         status: "failed",
-        error: said(codex.stderr) || "Codex returned no review",
+        error: why || said(codex.stderr) || "Codex returned no review",
         raw: text || undefined,
       };
     return { status: "completed", raw: text };
@@ -192,6 +256,7 @@ export function readOutcome(mode: CxMode, out: string, err: string): Outcome {
   return {
     status: "failed",
     error:
+      why ||
       said(payload?.parseError) ||
       said(codex.stderr) ||
       "Codex's output does not match its review schema",

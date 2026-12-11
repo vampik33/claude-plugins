@@ -10,6 +10,7 @@ import {
   buildRawPrompt,
   chooseBase,
   companionJobId,
+  failedThread,
   fmtElapsed,
   isPushCommand,
   isSafeRef,
@@ -17,6 +18,7 @@ import {
   preselect,
   readOutcome,
   trimJobs,
+  turnError,
   type CxCommand,
 } from "../../plugins/codex-review/hooks/core.ts";
 
@@ -266,7 +268,101 @@ describe("asReview", () => {
   });
 });
 
+describe("turnError", () => {
+  const line = fc.oneof(
+    fc.string({ maxLength: 40 }),
+    fc.string({ maxLength: 40 }).map((s) => `Codex error: ${s}`),
+  );
+
+  test("never throws on any text", () => {
+    fc.assert(
+      fc.property(fc.string({ maxLength: 300 }), fc.string(), (s, t) => {
+        turnError(s, t);
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
+  test("answers the last Codex error line of our thread only (naive oracle)", () => {
+    fc.assert(
+      fc.property(
+        fc.array(line, { maxLength: 6 }),
+        fc.array(line, { maxLength: 6 }),
+        fc.boolean(),
+        (mine, other, mineFirst) => {
+          const jobs = [
+            { threadId: "other", progressPreview: other },
+            { threadId: "mine", progressPreview: mine },
+          ];
+          const report = mineFirst
+            ? { running: [jobs[1]], recent: [jobs[0]] }
+            : { latestFinished: jobs[1], recent: [jobs[0]] };
+          let want: string | undefined;
+          for (const l of mine)
+            if (l.startsWith("Codex error: ")) want = l.slice(13).trim();
+          expect(turnError(JSON.stringify(report), "mine")).toBe(
+            want || undefined,
+          );
+        },
+      ),
+      { numRuns: 1000 },
+    );
+  });
+});
+
+describe("failedThread", () => {
+  test("a thread only when the companion reports a non-zero status", () => {
+    fc.assert(
+      fc.property(
+        fc.anything(),
+        fc.oneof(fc.string(), fc.anything()),
+        (status, threadId) => {
+          const out = JSON.stringify({ codex: { status }, threadId });
+          // what survives JSON: NaN becomes null, undefined drops the key
+          const seen = JSON.parse(out);
+          const want =
+            typeof seen.codex.status === "number" &&
+            seen.codex.status !== 0 &&
+            typeof seen.threadId === "string" &&
+            seen.threadId
+              ? seen.threadId
+              : undefined;
+          expect(failedThread(out)).toBe(want);
+        },
+      ),
+      { numRuns: 1000 },
+    );
+  });
+});
+
 describe("readOutcome", () => {
+  test("a failed turn's own error always wins; a finished turn never uses it", () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(fc.constant("adversarial" as const), fc.constant("standard" as const)),
+        fc.integer({ min: -3, max: 3 }),
+        fc.string({ minLength: 1, maxLength: 50 }),
+        (mode, status, why) => {
+          const out = JSON.stringify({
+            codex: { status, stderr: "", stdout: "note" },
+            result: null,
+            parseError: "bad json",
+          });
+          const r = readOutcome(mode, out, "", why);
+          if (status !== 0) {
+            expect(r.status).toBe("failed");
+            expect(r.error).toBe(why);
+          } else {
+            expect(r.error).toBe(
+              mode === "adversarial" ? "bad json" : undefined,
+            );
+          }
+        },
+      ),
+      { numRuns: 500 },
+    );
+  });
+
   test("invalid JSON always fails", () => {
     fc.assert(
       fc.property(

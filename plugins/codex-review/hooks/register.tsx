@@ -9,6 +9,7 @@ import {
   chooseBase,
   companionJobId,
   emptyCx,
+  failedThread,
   fmtElapsed,
   idleText,
   isPushCommand,
@@ -24,6 +25,7 @@ import {
   target,
   toolText,
   trimJobs,
+  turnError,
   where,
 } from "./core.ts";
 import type { BandProps } from "./band.tsx";
@@ -224,6 +226,25 @@ async function isAlive($: EngineInterface, pid: number): Promise<boolean> {
   return r?.exitCode === 0;
 }
 
+/** A failed turn's own error, which the companion's JSON leaves out but its status keeps; else undefined. */
+async function companionTurnError(
+  $: EngineInterface,
+  root: string,
+  out: string,
+): Promise<string | undefined> {
+  const thread = failedThread(out);
+  if (!thread) return undefined;
+  const home = (await $.env.get("HOME").catch(() => undefined)) ?? "";
+  const companion = await findCompanion($, home);
+  if (!companion) return undefined;
+  const st = await run(
+    $,
+    ["node", companion, "status", "--json", "--all"],
+    root,
+  );
+  return st?.exitCode === 0 ? turnError(st.stdout, thread) : undefined;
+}
+
 /** Reads a finished job's output into the state, once; answers the job as stored. */
 async function finishJob(
   $: EngineInterface,
@@ -236,7 +257,12 @@ async function finishJob(
     $.fs.read(`${job.dir}/out.json`).catch(() => ""),
     $.fs.read(`${job.dir}/err.log`).catch(() => ""),
   ]);
-  const outcome = readOutcome(job.mode, out, err);
+  const outcome = readOutcome(
+    job.mode,
+    out,
+    err,
+    await companionTurnError($, job.root, out),
+  );
   let done: CxJob | undefined;
   let fresh = false;
   const endedAt = await $.clock.now();

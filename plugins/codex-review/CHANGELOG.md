@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - A refused liveness probe (`kill -0`, or the CodexReview tool's wait loop, refused by a permission rule or a managed policy) no longer counts as Codex having exited. The job keeps running, and the poller and the tool ask again on their next turn (the tool after one poll interval when both probes are refused). Before, the refusal finished the job from whatever `out.json` held, often nothing, and stored that failure, so the review that came later was lost
+- While the probes are refused, Codex's whole answer in `out.json` (the one JSON document the companion prints as it ends) also ends the job, so a policy that refuses them for good no longer leaves a finished review stranded as running; a partly written answer does not count
 
 ## [0.3.17] - 2026-12-11
 

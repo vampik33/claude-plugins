@@ -222,6 +222,20 @@ async function startJob(
   return job;
 }
 
+/**
+ * Whether the companion has written its answer: the one JSON document it
+ * prints as it ends. Read from a file, so no refused probe can hide it.
+ */
+async function wroteAnswer($: EngineInterface, dir: string): Promise<boolean> {
+  const out = await $.fs.read(`${dir}/out.json`).catch(() => "");
+  try {
+    JSON.parse(out);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether the process still runs; undefined when the probe did not run (refused, could not start). */
 async function isAlive(
   $: EngineInterface,
@@ -339,8 +353,12 @@ async function pollJobs($: EngineInterface, t: Tracker): Promise<void> {
   const home = (await $.env.get("HOME").catch(() => undefined)) ?? "";
   const companion = await findCompanion($, home);
   for (const job of running) {
-    // a refused probe says nothing: the job keeps running until one answers
-    if ((await isAlive($, job.pid)) === false) {
+    // a refused probe says nothing: the job runs on until a probe or its answer says it ended
+    const alive = await isAlive($, job.pid);
+    if (
+      alive === false ||
+      (alive === undefined && (await wroteAnswer($, job.dir)))
+    ) {
       await finishJob($, t, job.id);
       continue;
     }
@@ -437,7 +455,7 @@ async function cancelJobs($: EngineInterface, ids?: string[]): Promise<number> {
 /** Waits for the companion to exit, a $ call at a time (each free of the hook's budget). */
 async function waitForExit(
   $: EngineInterface,
-  pid: number,
+  { pid, dir }: Pick<CxJob, "pid" | "dir">,
   signal: AbortSignal,
 ): Promise<boolean> {
   const loop = `i=0; while kill -0 "$1" 2>/dev/null; do i=$((i + 1)); [ "$i" -ge ${WAIT_S} ] && exit 3; sleep 1; done`;
@@ -453,9 +471,9 @@ async function waitForExit(
     if (r) continue;
     const alive = await isAlive($, pid);
     if (alive === false) return true;
-    // neither probe ran: Codex may still be going, so ask again a poll later
-    if (alive === undefined)
-      await $.clock.sleep(POLL_MS, { signal }).catch(() => undefined);
+    // neither probe ran: done if Codex wrote its answer, else ask again a poll later
+    if (await wroteAnswer($, dir)) return true;
+    await $.clock.sleep(POLL_MS, { signal }).catch(() => undefined);
   }
 }
 
@@ -557,7 +575,7 @@ export const register: Register = (on, options) => {
     });
     if (typeof job === "string")
       return { result: `Codex did not run: ${job}`, isError: true };
-    const exited = await waitForExit($, job.pid, next.signal);
+    const exited = await waitForExit($, job, next.signal);
     if (!exited) {
       await cancelJobs($, [job.id]);
       return { result: "Codex review cancelled.", isError: true };

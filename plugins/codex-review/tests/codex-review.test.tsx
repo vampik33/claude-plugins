@@ -1218,6 +1218,36 @@ describe("session", () => {
     ).toBe(true);
   });
 
+  test("with the probes refused for good, Codex's whole answer still ends the job; a partial one does not", async ($, on) => {
+    const { seen, clock } = engine(on, "");
+    await $.command.run({ command: "cx", args: "" } as never);
+    seen.probeDenied = "kill not allowed";
+    seen.out = '{"review": "Adversarial Rev';
+    await clock.advance(10_000);
+    expect(seen.toasts.some((t) => /findings/.test(t))).toBe(false);
+    seen.out = JSON.stringify(REAL);
+    await clock.advance(10_000);
+    expect(
+      seen.toasts.some((t) => /2 findings|findings are ready/.test(t)),
+    ).toBe(true);
+  });
+
+  test("the tool returns the review once Codex has written it, though both probes stay refused", async ($, on) => {
+    const { seen, clock } = engine(on, "");
+    seen.probeDenied = "not allowed";
+    let settled = false;
+    const call = $.tool
+      .call({ tool: "mcp__codex-review__CodexReview" } as never)
+      .finally(() => (settled = true));
+    await clock.advance(10_000);
+    expect(settled).toBe(false);
+    seen.out = JSON.stringify(REAL);
+    await clock.advance(10_000);
+    const r = (await call) as { result?: string; isError?: boolean };
+    expect(r.isError).toBeFalsy();
+    expect(JSON.parse(r.result!).findings.length).toBe(2);
+  });
+
   test("the tool keeps waiting while both probes are refused, then returns the review", async ($, on) => {
     const { seen, clock } = engine(on, "");
     seen.probeDenied = "not allowed";

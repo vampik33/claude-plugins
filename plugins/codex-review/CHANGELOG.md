@@ -4,6 +4,11 @@ All notable changes to the codex-review plugin will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.19] - 2026-12-11
+
+### Fixed
+- Cancelling a review (`/cx cancel`, the line's cancel, a cancelled CodexReview call) signals the job's pid only when it is still Codex's: the companion lists it as its running review, or `ps` shows a `codex-companion` command line. A pid that Codex no longer holds, which the system may have given to another process, is not signalled; the job is still marked cancelled, and the debug log says why
+
 ## [0.3.18] - 2026-12-11
 
 ### Fixed

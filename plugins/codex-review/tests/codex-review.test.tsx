@@ -562,6 +562,14 @@ function engine(
     probeDenied: undefined as string | undefined,
     /** What `out.json` holds now */
     out,
+    /** What `ps -o args= -p <pid>` answers; null refuses it */
+    psArgs:
+      "node /p/codex/1.0.6/scripts/codex-companion.mjs adversarial-review --json" as
+        string | null,
+    /** The companion's running jobs, as its `status --json` lists them */
+    companionRunning: [] as unknown[],
+    /** The pids sent a `kill` (not the `kill -0` probe) */
+    killed: [] as string[],
     started: 0,
     asked: 0,
     launch: [] as string[],
@@ -630,12 +638,19 @@ function engine(
     if ((cmd === "sh" || cmd === "kill") && seen.probeDenied)
       return { deny: seen.probeDenied };
     if (cmd === "sh") return ok();
+    if (cmd === "kill" && rest[0] !== "-0")
+      return (seen.killed.push(rest[0]!), ok());
     if (cmd === "kill") return seen.alive ? ok() : fail();
+    if (cmd === "ps")
+      return seen.psArgs === null
+        ? { deny: "ps not allowed" }
+        : ok(seen.psArgs);
     if (cmd === "node" && rest.includes("--all"))
       return opts.companionStatus === undefined
         ? fail()
         : ok(opts.companionStatus);
-    if (cmd === "node") return ok(JSON.stringify({ running: [] }));
+    if (cmd === "node")
+      return ok(JSON.stringify({ running: seen.companionRunning }));
     return fail();
   });
   on(
@@ -932,6 +947,49 @@ describe("session", () => {
       expect(seen.toasts.length).toBe(0);
     });
   }
+
+  test("cancel signals a pid that is still Codex's companion", async ($, on) => {
+    const { seen } = engine(on, JSON.stringify(REAL));
+    await $.command.run({ command: "cx", args: "" } as never);
+    await $.command.run({ command: "cx", args: "cancel" } as never);
+    expect(seen.killed).toEqual(["4242"]);
+  });
+
+  test("cancel never signals a stale pid another process now holds; the job is still cancelled", async ($, on) => {
+    const { seen } = engine(on, JSON.stringify(REAL));
+    await $.command.run({ command: "cx", args: "" } as never);
+    seen.psArgs = "/usr/bin/vim notes.md";
+    await $.command.run({ command: "cx", args: "cancel" } as never);
+    expect(seen.killed).toEqual([]);
+    expect(seen.logs).toContainEqual({
+      text: expect.stringMatching(/^not signalling pid 4242/),
+      to: "debug",
+    });
+    const again = (await $.command.run({
+      command: "cx",
+      args: "cancel",
+    } as never)) as { text?: string };
+    expect(again.text).toBe("No Codex review is running.");
+  });
+
+  test("with ps refused, cancel signals only a pid the companion lists as its running review", async ($, on) => {
+    const { seen } = engine(on, JSON.stringify(REAL));
+    await $.command.run({ command: "cx", args: "" } as never);
+    seen.psArgs = null;
+    await $.command.run({ command: "cx", args: "cancel" } as never);
+    expect(seen.killed).toEqual([]);
+    await $.command.run({ command: "cx", args: "" } as never);
+    seen.companionRunning = [
+      {
+        id: "review-x",
+        jobClass: "review",
+        workspaceRoot: "/r/deployer",
+        pid: 4242,
+      },
+    ];
+    await $.command.run({ command: "cx", args: "cancel" } as never);
+    expect(seen.killed).toEqual(["4242"]);
+  });
 
   for (const surface of SURFACES) {
     test(`a double press starts one review (${surface})`, async ($, on) => {

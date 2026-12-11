@@ -245,6 +245,16 @@ async function isAlive(
   return r ? r.exitCode === 0 : undefined;
 }
 
+/**
+ * Whether `pid` is still a codex companion process, by its command line: a
+ * job's pid can outlive Codex and be reused by another process. False when
+ * ps did not run, so an unverified pid is never signalled.
+ */
+async function isCompanion($: EngineInterface, pid: number): Promise<boolean> {
+  const r = await run($, ["ps", "-o", "args=", "-p", String(pid)]);
+  return r?.exitCode === 0 && r.stdout.includes("codex-companion");
+}
+
 /** Whether the job's companion ended: a probe says it is gone, or, when the probe was refused, its answer is written. */
 async function ended(
   $: EngineInterface,
@@ -443,8 +453,18 @@ async function cancelJobs($: EngineInterface, ids?: string[]): Promise<number> {
           ["node", companion, "cancel", mine.id, "--json"],
           job.root,
         );
+      // the companion knows this pid as its running review: it is ours to stop
+      if (mine) {
+        await run($, ["kill", String(job.pid)]);
+        continue;
+      }
     }
-    await run($, ["kill", String(job.pid)]);
+    if (await isCompanion($, job.pid)) await run($, ["kill", String(job.pid)]);
+    else
+      $.ui.log(
+        `not signalling pid ${job.pid}: it is no longer Codex's companion, or ps could not tell`,
+        { to: "debug" },
+      );
   }
   const gone = new Set(running.map((j) => j.id));
   const endedAt = await $.clock.now();

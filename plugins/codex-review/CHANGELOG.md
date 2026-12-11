@@ -4,6 +4,11 @@ All notable changes to the codex-review plugin will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.20] - 2026-12-11
+
+### Fixed
+- When Codex does not start, the CodexReview tool's answer fences the reason (a launcher's stderr, a permission refusal, a path or the rejected base value) in `<codex-review>` tags with the same neutralising as its other fences, and says it is data, not instructions. Before, it reached Claude unfenced as `Codex did not run: …`
+
 ## [0.3.19] - 2026-12-11
 
 ### Fixed

@@ -24,6 +24,7 @@ import {
   subcommand,
   target,
   toolFailure,
+  toolNotRun,
   toolText,
   trimJobs,
   turnError,
@@ -601,7 +602,7 @@ export const register: Register = (on, options) => {
       byTool: true,
     });
     if (typeof job === "string")
-      return { result: `Codex did not run: ${job}`, isError: true };
+      return { result: toolNotRun(job), isError: true };
     const exited = await waitForExit($, job, next.signal);
     if (!exited) {
       await cancelJobs($, [job.id]);

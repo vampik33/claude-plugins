@@ -558,6 +558,10 @@ function engine(
     submitted: [] as string[],
     opened: 0,
     alive: true,
+    /** Refuse the liveness probes (`kill -0` and the wait loop) with this reason */
+    probeDenied: undefined as string | undefined,
+    /** What `out.json` holds now */
+    out,
     started: 0,
     asked: 0,
     launch: [] as string[],
@@ -580,7 +584,7 @@ function engine(
           },
         })
       : e.path.endsWith("out.json")
-        ? out
+        ? seen.out
         : "",
   }));
   on("process.run", (_$: unknown, e: { argv: string[] }) => {
@@ -623,6 +627,8 @@ function engine(
       return { deny: opts.launchDenied };
     if (cmd === "sh" && rest[1]?.startsWith("cd "))
       return (seen.started++, (seen.launch = rest.slice(10)), ok("4242\n"));
+    if ((cmd === "sh" || cmd === "kill") && seen.probeDenied)
+      return { deny: seen.probeDenied };
     if (cmd === "sh") return ok();
     if (cmd === "kill") return seen.alive ? ok() : fail();
     if (cmd === "node" && rest.includes("--all"))
@@ -1188,6 +1194,76 @@ describe("session", () => {
     } as never)) as { result?: string; isError?: boolean };
     expect(r.isError).toBe(true);
     expect(r.result).toContain("is not valid JSON");
+  });
+
+  test("a refused liveness probe keeps the review running until a later probe answers", async ($, on) => {
+    const { seen, clock } = engine(on, "");
+    await $.command.run({ command: "cx", args: "" } as never);
+    seen.probeDenied = "kill not allowed";
+    await clock.advance(10_000);
+    await clock.advance(10_000);
+    expect(
+      seen.toasts.some((t) => /findings|did not complete|failed/i.test(t)),
+    ).toBe(false);
+    expect(seen.logs).toContainEqual({
+      text: expect.stringMatching(/^kill did not run: .*kill not allowed/),
+      to: "debug",
+    });
+    seen.probeDenied = undefined;
+    seen.out = JSON.stringify(REAL);
+    seen.alive = false;
+    await clock.advance(10_000);
+    expect(
+      seen.toasts.some((t) => /2 findings|findings are ready/.test(t)),
+    ).toBe(true);
+  });
+
+  test("with the probes refused for good, Codex's whole answer still ends the job; a partial one does not", async ($, on) => {
+    const { seen, clock } = engine(on, "");
+    await $.command.run({ command: "cx", args: "" } as never);
+    seen.probeDenied = "kill not allowed";
+    seen.out = '{"review": "Adversarial Rev';
+    await clock.advance(10_000);
+    expect(seen.toasts.some((t) => /findings/.test(t))).toBe(false);
+    seen.out = JSON.stringify(REAL);
+    await clock.advance(10_000);
+    expect(
+      seen.toasts.some((t) => /2 findings|findings are ready/.test(t)),
+    ).toBe(true);
+  });
+
+  test("the tool returns the review once Codex has written it, though both probes stay refused", async ($, on) => {
+    const { seen, clock } = engine(on, "");
+    seen.probeDenied = "not allowed";
+    let settled = false;
+    const call = $.tool
+      .call({ tool: "mcp__codex-review__CodexReview" } as never)
+      .finally(() => (settled = true));
+    await clock.advance(10_000);
+    expect(settled).toBe(false);
+    seen.out = JSON.stringify(REAL);
+    await clock.advance(10_000);
+    const r = (await call) as { result?: string; isError?: boolean };
+    expect(r.isError).toBeFalsy();
+    expect(JSON.parse(r.result!).findings.length).toBe(2);
+  });
+
+  test("the tool keeps waiting while both probes are refused, then returns the review", async ($, on) => {
+    const { seen, clock } = engine(on, "");
+    seen.probeDenied = "not allowed";
+    let settled = false;
+    const call = $.tool
+      .call({ tool: "mcp__codex-review__CodexReview" } as never)
+      .finally(() => (settled = true));
+    for (let i = 0; i < 3; i++) await clock.advance(10_000);
+    expect(settled).toBe(false);
+    seen.probeDenied = undefined;
+    seen.out = JSON.stringify(REAL);
+    seen.alive = false;
+    await clock.advance(10_000);
+    const r = (await call) as { result?: string; isError?: boolean };
+    expect(r.isError).toBeFalsy();
+    expect(JSON.parse(r.result!).findings.length).toBe(2);
   });
 
   test("a CodexReview call the permission check refuses starts no review", async ($, on) => {

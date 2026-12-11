@@ -598,6 +598,8 @@ function engine(
     companionRunning: [] as unknown[],
     /** The pids sent a `kill` (not the `kill -0` probe) */
     killed: [] as string[],
+    /** The job ids sent the companion's `cancel` */
+    companionCancels: [] as string[],
     started: 0,
     asked: 0,
     launch: [] as string[],
@@ -677,6 +679,8 @@ function engine(
       return opts.companionStatus === undefined
         ? fail()
         : ok(opts.companionStatus);
+    if (cmd === "node" && rest[1] === "cancel")
+      return (seen.companionCancels.push(rest[2]!), ok());
     if (cmd === "node")
       return ok(JSON.stringify({ running: seen.companionRunning }));
     return fail();
@@ -999,6 +1003,35 @@ describe("session", () => {
     } as never)) as { text?: string };
     expect(again.text).toBe("No Codex review is running.");
   });
+
+  test("a stale companion record does not vouch for a pid another process now holds", async ($, on) => {
+    const { seen } = engine(on, JSON.stringify(REAL));
+    await $.command.run({ command: "cx", args: "" } as never);
+    seen.psArgs = "/usr/bin/vim notes.md";
+    seen.companionRunning = [
+      {
+        id: "review-x",
+        jobClass: "review",
+        workspaceRoot: "/r/deployer",
+        pid: 4242,
+      },
+    ];
+    await $.command.run({ command: "cx", args: "cancel" } as never);
+    expect(seen.killed).toEqual([]);
+    expect(seen.companionCancels).toEqual([]);
+  });
+
+  for (const args of [
+    "vim /p/codex/1.0.6/scripts/codex-companion.mjs",
+    "node /p/codex/1.0.6/scripts/codex-companion.mjs review --json",
+  ])
+    test(`cancel never signals a process that is not the job's companion command: ${args}`, async ($, on) => {
+      const { seen } = engine(on, JSON.stringify(REAL));
+      await $.command.run({ command: "cx", args: "" } as never);
+      seen.psArgs = args;
+      await $.command.run({ command: "cx", args: "cancel" } as never);
+      expect(seen.killed).toEqual([]);
+    });
 
   test("with ps refused, cancel signals only a pid the companion lists as its running review", async ($, on) => {
     const { seen } = engine(on, JSON.stringify(REAL));

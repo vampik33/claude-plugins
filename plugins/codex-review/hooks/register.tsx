@@ -247,13 +247,20 @@ async function isAlive(
 }
 
 /**
- * Whether `pid` is still a codex companion process, by its command line: a
- * job's pid can outlive Codex and be reused by another process. False when
- * ps did not run, so an unverified pid is never signalled.
+ * Whether the job's pid still runs the companion command the job launched, by
+ * its command line: a job's pid can outlive Codex and be reused by another
+ * process. Undefined when ps did not answer (refused, missing, or no such
+ * process).
  */
-async function isCompanion($: EngineInterface, pid: number): Promise<boolean> {
-  const r = await run($, ["ps", "-o", "args=", "-p", String(pid)]);
-  return r?.exitCode === 0 && r.stdout.includes("codex-companion");
+async function runsJob(
+  $: EngineInterface,
+  job: Pick<CxJob, "pid" | "mode">,
+): Promise<boolean | undefined> {
+  const r = await run($, ["ps", "-o", "args=", "-p", String(job.pid)]);
+  if (r?.exitCode !== 0) return undefined;
+  return new RegExp(
+    `[ /]codex-companion\\.mjs ${subcommand(job.mode)} --json( |$)`,
+  ).test(r.stdout.trim());
 }
 
 /** Whether the job's companion ended: a probe says it is gone, or, when the probe was refused, its answer is written. */
@@ -446,24 +453,19 @@ async function cancelJobs($: EngineInterface, ids?: string[]): Promise<number> {
   const home = (await $.env.get("HOME").catch(() => undefined)) ?? "";
   const companion = await findCompanion($, home);
   for (const job of running) {
-    if (companion) {
-      const mine = await companionJob($, companion, job);
-      if (mine)
-        await run(
-          $,
-          ["node", companion, "cancel", mine.id, "--json"],
-          job.root,
-        );
-      // the companion knows this pid as its running review: it is ours to stop
-      if (mine) {
-        await run($, ["kill", String(job.pid)]);
-        continue;
-      }
-    }
-    if (await isCompanion($, job.pid)) await run($, ["kill", String(job.pid)]);
+    // ps first: a companion record can outlive its process, and its own cancel signals the pid too
+    const runs = await runsJob($, job);
+    const mine =
+      runs !== false && companion
+        ? await companionJob($, companion, job)
+        : undefined;
+    if (mine)
+      await run($, ["node", companion!, "cancel", mine.id, "--json"], job.root);
+    if (runs || (runs === undefined && mine))
+      await run($, ["kill", String(job.pid)]);
     else
       $.ui.log(
-        `not signalling pid ${job.pid}: it is no longer Codex's companion, or ps could not tell`,
+        `not signalling pid ${job.pid}: ${runs === false ? "it no longer runs this Codex review" : "neither ps nor the companion can tell it is this Codex review"}`,
         { to: "debug" },
       );
   }

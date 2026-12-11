@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - Cancelling a review (`/cx cancel`, the line's cancel, a cancelled CodexReview call) signals the job's pid only when it is still Codex's: the companion lists it as its running review, or `ps` shows a `codex-companion` command line. A pid that Codex no longer holds, which the system may have given to another process, is not signalled; the job is still marked cancelled, and the debug log says why
+- The pid check is stricter: `ps` must show the companion command the job launched (`codex-companion.mjs <review|adversarial-review> --json`), not just a command line that names `codex-companion`, and when `ps` shows the pid running something else, a companion record still listing it (left by a review that died without updating it) no longer vouches for it: neither the companion's own cancel nor `kill` signals it. The companion's record is trusted only when `ps` cannot answer
 
 ## [0.3.18] - 2026-12-11
 

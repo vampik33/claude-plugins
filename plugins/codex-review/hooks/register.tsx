@@ -182,10 +182,19 @@ async function startJob(
   const focus =
     req.mode === "adversarial" && req.focus ? ["--", req.focus] : [];
   // read-only: never --write; detached so the review outlives this call and a reload
+  // Return the companion PID, then close the launcher's pipes before waiting for it.
   const started = await tryRun($, [
     "sh",
     "-c",
-    'cd "$1" || exit 1; out="$2"; err="$3"; shift 3; nohup "$@" > "$out" 2> "$err" < /dev/null & echo $!',
+    `cd "$1" || exit 1; out="$2"; err="$3"; shift 3
+    (
+      trap '' HUP
+      nohup "$@" > "$out" 2> "$err" & pid=$!
+      printf '%s\\n' "$pid"
+      exec >/dev/null 2>&1
+      wait "$pid" || :
+      printf 'exited\\n' > "\${out%.json}.exit"
+    ) </dev/null &`,
     "cx",
     root,
     `${dir}/out.json`,
@@ -224,10 +233,15 @@ async function startJob(
 }
 
 /**
- * Whether the companion has written its answer: the one JSON document it
- * prints as it ends. Read from a file, so no refused probe can hide it.
+ * Whether the launcher recorded an exit, even if the companion wrote nothing.
+ * For jobs launched before the marker was added, a complete answer still counts.
  */
-async function wroteAnswer($: EngineInterface, dir: string): Promise<boolean> {
+async function finishedOnDisk(
+  $: EngineInterface,
+  dir: string,
+): Promise<boolean> {
+  const marker = await $.fs.read(`${dir}/out.exit`).catch(() => "");
+  if (marker === "exited\n") return true;
   const out = await $.fs.read(`${dir}/out.json`).catch(() => "");
   try {
     JSON.parse(out);
@@ -263,14 +277,15 @@ async function runsJob(
   ).test(r.stdout.trim());
 }
 
-/** Whether the job's companion ended: a probe says it is gone, or, when the probe was refused, its answer is written. */
+/** Whether the companion is gone, with file evidence when the probe is unavailable. */
 async function ended(
   $: EngineInterface,
   job: Pick<CxJob, "pid" | "dir">,
 ): Promise<boolean> {
   const alive = await isAlive($, job.pid);
   return (
-    alive === false || (alive === undefined && (await wroteAnswer($, job.dir)))
+    alive === false ||
+    (alive === undefined && (await finishedOnDisk($, job.dir)))
   );
 }
 
@@ -382,7 +397,7 @@ async function pollJobs($: EngineInterface, t: Tracker): Promise<void> {
   const home = (await $.env.get("HOME").catch(() => undefined)) ?? "";
   const companion = await findCompanion($, home);
   for (const job of running) {
-    // a refused probe says nothing: the job runs on until a probe or its answer says it ended
+    // a refused probe says nothing: the job runs on until a probe or a file says it ended
     if (await ended($, job)) {
       await finishJob($, t, job.id);
       continue;

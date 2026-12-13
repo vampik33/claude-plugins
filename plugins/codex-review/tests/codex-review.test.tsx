@@ -590,6 +590,8 @@ function engine(
     probeDenied: undefined as string | undefined,
     /** What `out.json` holds now */
     out,
+    err: "",
+    exited: false,
     /** What `ps -o args= -p <pid>` answers; null refuses it */
     psArgs:
       "node /p/codex/1.0.6/scripts/codex-companion.mjs adversarial-review --json" as
@@ -623,7 +625,11 @@ function engine(
         })
       : e.path.endsWith("out.json")
         ? seen.out
-        : "",
+        : e.path.endsWith("err.log")
+          ? seen.err
+          : e.path.endsWith("out.exit") && seen.exited
+            ? "exited\n"
+            : "",
   }));
   on("process.run", (_$: unknown, e: { argv: string[] }) => {
     const [cmd, ...rest] = e.argv;
@@ -1349,6 +1355,41 @@ describe("session", () => {
     expect(
       seen.toasts.some((t) => /2 findings|findings are ready/.test(t)),
     ).toBe(true);
+  });
+
+  test("the poller reports a stderr-only exit when liveness probes stay refused", async ($, on) => {
+    const { seen, clock } = engine(on, "");
+    seen.probeDenied = "not allowed";
+    await $.command.run({ command: "cx", args: "" } as never);
+    seen.err = "Cannot find companion script";
+    await clock.advance(10_000);
+    expect(seen.toasts).toEqual([]);
+    seen.exited = true;
+    await clock.advance(10_000);
+    expect(seen.toasts).toContainEqual(
+      expect.stringContaining("Cannot find companion script"),
+    );
+  });
+
+  test("the tool reports a stderr-only exit when liveness probes stay refused", async ($, on) => {
+    const { seen, clock } = engine(on, "");
+    seen.probeDenied = "not allowed";
+    const results: { result?: string; isError?: boolean }[] = [];
+    const call = $.tool
+      .call({ tool: "mcp__codex-review__CodexReview" } as never)
+      .then((r: unknown) => results.push(r as (typeof results)[number]));
+    seen.err = "Cannot find companion script";
+    await clock.advance(10_000);
+    expect(results).toEqual([]);
+    seen.exited = true;
+    await clock.advance(10_000);
+    expect(results).toEqual([
+      expect.objectContaining({
+        isError: true,
+        result: expect.stringContaining("Cannot find companion script"),
+      }),
+    ]);
+    await call;
   });
 
   test("the tool returns the review once Codex has written it, though both probes stay refused", async ($, on) => {

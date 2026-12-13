@@ -4,6 +4,11 @@ All notable changes to the codex-review plugin will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.21] - 2026-12-12
+
+### Fixed
+- When process probes are refused, the poller and CodexReview tool now report failures even if the companion exits without writing JSON.
+
 ## [0.3.20] - 2026-12-11
 
 ### Fixed
